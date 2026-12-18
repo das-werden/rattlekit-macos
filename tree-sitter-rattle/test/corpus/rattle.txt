@@ -1,0 +1,199 @@
+================================================================================
+Levels and logic
+================================================================================
+
+impl<level m, T: Drop<m>> Drop<m> for PinBox<T> logic m {
+    fn drop(&mut self) {}
+}
+
+pub struct Seven<level l, level m> where l >= m + 1, logic l {
+    x: u8,
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (impl_item
+    (type_parameters
+      (level_parameter
+        (identifier))
+      (type_parameter
+        (type_identifier)
+        (trait_bounds
+          (generic_type
+            (type_identifier)
+            (type_arguments
+              (type_identifier))))))
+    (generic_type
+      (type_identifier)
+      (type_arguments
+        (type_identifier)))
+    (generic_type
+      (type_identifier)
+      (type_arguments
+        (type_identifier)))
+    (logic_clause
+      (identifier))
+    (declaration_list
+      (function_item
+        (identifier)
+        (parameters
+          (self_parameter
+            (mutable_specifier)
+            (self)))
+        (block))))
+  (struct_item
+    (visibility_modifier)
+    (type_identifier)
+    (type_parameters
+      (level_parameter
+        (identifier))
+      (level_parameter
+        (identifier)))
+    (where_clause
+      (where_predicate
+        (level_bound
+          (identifier)
+          (identifier)
+          (integer_literal)))
+      (where_predicate
+        (logic_clause
+          (identifier))))
+    (field_declaration_list
+      (field_declaration
+        (field_identifier)
+        (primitive_type)))))
+
+================================================================================
+asm fn, and asm as a name
+================================================================================
+
+asm fn same(x: u8) -> u8
+    ensures { result ≡ x }
+    for "x86-64-v3" { specs.copy }
+
+fn emit(asm: &mut Assembler) {
+    asm.emit(1);
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (asm_function_item
+    (function_marker)
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (primitive_type)))
+    (primitive_type)
+    (contract_clause
+      (clause_keyword)
+      (antt_block
+        (antt_text)))
+    (label_clause
+      (string_literal
+        (string_content))
+      (antt_block
+        (antt_text))))
+  (function_item
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (reference_type
+          (mutable_specifier)
+          (type_identifier))))
+    (block
+      (expression_statement
+        (call_expression
+          (field_expression
+            (identifier)
+            (field_identifier))
+          (arguments
+            (integer_literal)))))))
+
+================================================================================
+Pins, named impls, do-finally, foreign items
+================================================================================
+
+impl Ord for Point as ByX {}
+
+fn poll(&pin mut self, cx: &mut Context<'_>) -> u8 {
+    let pin mut kept = item;
+    do {
+        work();
+    } finally {
+        clean();
+    }
+    0
+}
+
+unsafe extern "C" {
+    pub type Token;
+    safe fn getpid() -> i32
+        ensures { result < 100 };
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (impl_item
+    (type_identifier)
+    (type_identifier)
+    (identifier)
+    (declaration_list))
+  (function_item
+    (identifier)
+    (parameters
+      (self_parameter
+        (pin_specifier)
+        (mutable_specifier)
+        (self))
+      (parameter
+        (identifier)
+        (reference_type
+          (mutable_specifier)
+          (generic_type
+            (type_identifier)
+            (type_arguments
+              (lifetime
+                (identifier)))))))
+    (primitive_type)
+    (block
+      (let_declaration
+        (pin_specifier)
+        (mutable_specifier)
+        (identifier)
+        (identifier))
+      (expression_statement
+        (do_expression
+          (block
+            (expression_statement
+              (call_expression
+                (identifier)
+                (arguments))))
+          (block
+            (expression_statement
+              (call_expression
+                (identifier)
+                (arguments))))))
+      (integer_literal)))
+  (foreign_mod_item
+    (extern_modifier
+      (string_literal
+        (string_content)))
+    (declaration_list
+      (foreign_type_item
+        (visibility_modifier)
+        (type_identifier))
+      (asm_function_item
+        (function_marker)
+        (identifier)
+        (parameters)
+        (primitive_type)
+        (contract_clause
+          (clause_keyword)
+          (antt_block
+            (antt_text))))
+      (empty_statement))))

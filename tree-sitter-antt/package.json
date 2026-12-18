@@ -1,0 +1,7 @@
+{
+  "name": "tree-sitter-antt",
+  "private": true,
+  "license": "Apache-2.0",
+  "description": "AnTT's tree-sitter grammar, copied unchanged from Rattle's antt/editors/tree-sitter (commit 3237c1496) except for the path of words.json. Copyright 2026 Anthropic PBC.",
+  "type": "commonjs"
+}

@@ -14,7 +14,14 @@ languages = ["Rattle"]
 name = "antt lsp"
 languages = ["AnTT"]
 
-# Until tree-sitter-rattle is published, Rust's grammar colors .rt files.
-[grammars.rust]
-repository = "https://github.com/tree-sitter/tree-sitter-rust"
-rev = "18b0515fca567f5a10aee9978c6d2640e878671a"
+# The grammars are in rattlekit's repository. For a dev extension from a local clone, set
+# repository = "file:///path/to/rattlekit" and rev = the output of `git rev-parse HEAD` there.
+[grammars.rattle]
+repository = "https://github.com/ohernandezdev/rattlekit"
+rev = "HEAD"
+path = "tree-sitter-rattle"
+
+[grammars.antt]
+repository = "https://github.com/ohernandezdev/rattlekit"
+rev = "HEAD"
+path = "tree-sitter-antt"

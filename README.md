@@ -10,6 +10,9 @@ checker, but no editor support for `.rt` files. rattlekit adds it:
 - **rattle-ls**, a language server: the compiler's open proof goals as errors on the code that made
   them, syntax and type errors as you type, contracts on hover, outline, go to definition, and a
   "proved / not proved" code lens per function.
+- **tree-sitter-rattle**, a tree-sitter grammar that extends tree-sitter-rust with contracts, ghosts,
+  levels, pins and `asm fn`, and injects AnTT's own grammar into contracts. It parses 99.79% of the
+  8,007 `.rt` files in Rattle's repository with no error.
 - **A TextMate grammar** for `.rt`, with AnTT highlighted inside contract braces.
 - **rattle-lint**, a linter: unproved goals from the real compiler, contracts that mislead (from
   Rattle's threat model), `unsafe` without a contract, foreign axioms, builds that skip proofs.
@@ -24,6 +27,8 @@ compiles and passes a quick test; Rattle's prover refuses it because the `ensure
 longer holds, and rattle-ls puts that refusal on the `return`, with the goal's statement.
 
 ![Hover a call to read the contract that it has to meet](docs/media/vscode-contract-hover.png)
+
+![Neovim: tree-sitter-rattle colors the code and AnTT, rattle-ls shows the same goal](docs/media/neovim-goal.png)
 
 ## How it works
 
@@ -85,12 +90,18 @@ vim.opt.runtimepath:append('/path/to/rattlekit/editors/neovim')
 
 or, with lazy.nvim, `{ dir = '/path/to/rattlekit/editors/neovim' }`. It defines `rattle_ls`
 (`editors/neovim/lsp/rattle_ls.lua`) and, when `antt` is installed, `antt_lsp`. `:RattleProve` runs
-the check for the current crate. Until you install tree-sitter-rattle, `.rt` is colored as Rust.
+the check for the current crate.
+
+For tree-sitter highlighting, build the parsers into the plugin folder once (needs the
+`tree-sitter` CLI 0.25+ and a C compiler): `editors/neovim/install-parsers.sh`. It builds
+tree-sitter-rattle and tree-sitter-antt and copies their queries, and the plugin starts them for
+`.rt` files, with AnTT injected into contracts. Without them, `.rt` is colored as Rust.
 
 ### Helix
 
 Append [`editors/helix/languages.toml`](editors/helix/languages.toml) to
-`~/.config/helix/languages.toml`.
+`~/.config/helix/languages.toml`, set the two grammar paths to your clone, then run
+`hx --grammar build` and copy the queries as its comments say.
 
 ### Emacs (eglot)
 
@@ -102,12 +113,20 @@ Append [`editors/helix/languages.toml`](editors/helix/languages.toml) to
 ### Zed
 
 **zed: install dev extension** and choose `editors/zed`. It starts `rattle-ls` from `PATH` (or
-`lsp.rattle-ls.binary.path` in your settings) for `.rt`, and `antt lsp` for `.antt`.
+`lsp.rattle-ls.binary.path` in your settings) for `.rt`, and `antt lsp` for `.antt`, and colors
+both with tree-sitter-rattle and tree-sitter-antt. Until rattlekit's repository is public, point
+the two `[grammars]` in `extension.toml` at your clone (`file://` and its `git rev-parse HEAD`).
 
 ### JetBrains (IntelliJ, RustRover, CLion…)
 
 See [`editors/jetbrains/README.md`](editors/jetbrains/README.md): the TextMate bundle for colors and
 LSP4IJ for the server.
+
+### tree-sitter
+
+See [`tree-sitter-rattle/README.md`](tree-sitter-rattle/README.md) for its nodes, queries and
+coverage. Any editor that takes a tree-sitter grammar can use `tree-sitter-rattle/` (and
+`tree-sitter-antt/` for the injection).
 
 ### Other editors
 
@@ -230,6 +249,7 @@ contracts yet) and test fixtures that break rules on purpose; the clause rules
 ```sh
 cargo test                                # unit tests; LSP and linter tests against a real Rattle
 cd editors/vscode && npm test             # TextMate grammar tests
+cd tree-sitter-rattle && tree-sitter test # grammar corpus tests
 cd editors/vscode/e2e && npm ci && xvfb-run -a -s "-screen 0 3840x2400x24" env SCALE=2 node run.mjs
 ```
 

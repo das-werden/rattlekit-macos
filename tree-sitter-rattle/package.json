@@ -1,0 +1,10 @@
+{
+  "name": "tree-sitter-rattle",
+  "version": "0.1.0",
+  "description": "Rattle grammar for tree-sitter: Rust plus AnTT contracts",
+  "license": "Apache-2.0",
+  "repository": { "type": "git", "url": "https://github.com/ohernandezdev/rattlekit" },
+  "main": "grammar.js",
+  "files": ["grammar.js", "vendor", "src", "queries", "tree-sitter.json"],
+  "tree-sitter": [{ "scope": "source.rattle", "file-types": ["rt"], "injection-regex": "^rattle$" }]
+}

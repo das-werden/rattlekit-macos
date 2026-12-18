@@ -17,9 +17,8 @@ comment-token = "//"
 block-comment-tokens = { start = "/*", end = "*/" }
 indent = { tab-width = 4, unit = "    " }
 language-servers = ["rattle-ls"]
-# Until tree-sitter-rattle is built (`hx --grammar fetch && hx --grammar build` after adding the
-# [[grammar]] below), Rust's grammar colors .rt files.
-grammar = "rust"
+grammar = "rattle"
+injection-regex = "^rattle$"
 
 [[language]]
 name = "antt"
@@ -29,3 +28,18 @@ comment-token = "--"
 block-comment-tokens = { start = "{-", end = "-}" }
 indent = { tab-width = 2, unit = "  " }
 language-servers = ["antt-lsp"]
+injection-regex = "^antt$"
+
+# The grammars live in rattlekit. Point `path` at your clone, then run
+#   hx --grammar build
+# and copy the queries:
+#   mkdir -p ~/.config/helix/runtime/queries/{rattle,antt}
+#   cp RATTLEKIT/tree-sitter-rattle/queries/*.scm ~/.config/helix/runtime/queries/rattle/
+#   cp RATTLEKIT/tree-sitter-antt/queries/highlights.scm ~/.config/helix/runtime/queries/antt/
+[[grammar]]
+name = "rattle"
+source = { path = "/path/to/rattlekit/tree-sitter-rattle" }
+
+[[grammar]]
+name = "antt"
+source = { path = "/path/to/rattlekit/tree-sitter-antt" }

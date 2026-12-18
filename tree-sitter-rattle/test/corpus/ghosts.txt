@@ -1,0 +1,90 @@
+================================================================================
+Ghost imports, fields and members
+================================================================================
+
+ghost { from native.List use get_elem? };
+
+pub struct Even {
+    n: u8,
+    ghost even: { n % 2 ≡ 0 },
+    pub ghost visible: { n < 200 },
+}
+
+impl Model for Even {
+    ghost Value = { ℕ };
+    ghost Even = { λ n. n };
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (ghost_import
+    (antt_block
+      (antt_text)))
+  (struct_item
+    (visibility_modifier)
+    (type_identifier)
+    (field_declaration_list
+      (field_declaration
+        (field_identifier)
+        (primitive_type))
+      (field_declaration
+        (ghost_field
+          (field_identifier)
+          (antt_block
+            (antt_text))))
+      (field_declaration
+        (ghost_field
+          (visibility_modifier)
+          (field_identifier)
+          (antt_block
+            (antt_text))))))
+  (impl_item
+    (type_identifier)
+    (type_identifier)
+    (declaration_list
+      (ghost_item
+        (identifier)
+        (antt_block
+          (antt_text)))
+      (ghost_item
+        (identifier)
+        (antt_block
+          (antt_text))))))
+
+================================================================================
+prove! and a function named prove
+================================================================================
+
+fn f(a: u8, b: u8) -> u8 {
+    prove! { a + b < 256 };
+    prove(a);
+    a + b
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_item
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (primitive_type))
+      (parameter
+        (identifier)
+        (primitive_type)))
+    (primitive_type)
+    (block
+      (expression_statement
+        (prove_expression
+          (antt_block
+            (antt_text))))
+      (expression_statement
+        (call_expression
+          (identifier)
+          (arguments
+            (identifier))))
+      (binary_expression
+        (identifier)
+        (identifier)))))

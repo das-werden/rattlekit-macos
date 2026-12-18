@@ -1,5 +1,5 @@
 name = "AnTT"
-grammar = "rust"
+grammar = "antt"
 path_suffixes = ["antt"]
 line_comments = ["-- "]
 block_comment = ["{- ", " -}"]

@@ -1,0 +1,229 @@
+================================================================================
+Named clauses on a function
+================================================================================
+
+#[total]
+pub fn search(items: &[u32], key: u32) -> Option<usize>
+    requires sorted { specs.Sorted items.now }
+    ensures hit { (i : ℕ) → result ≡ Some i → get_elem? items.now i ≡ Some key }
+{
+    None
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (attribute_item
+    (attribute
+      (identifier)))
+  (function_item
+    (visibility_modifier)
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (reference_type
+          (array_type
+            (primitive_type))))
+      (parameter
+        (identifier)
+        (primitive_type)))
+    (generic_type
+      (type_identifier)
+      (type_arguments
+        (primitive_type)))
+    (contract_clause
+      (clause_keyword)
+      (identifier)
+      (antt_block
+        (antt_text)))
+    (contract_clause
+      (clause_keyword)
+      (identifier)
+      (antt_block
+        (antt_text)))
+    (block
+      (identifier))))
+
+================================================================================
+Every kind of clause
+================================================================================
+
+pub fn below(value: u8) -> u8
+    ghost limit: { ℕ }
+    requires { value < limit }
+    total_if { forever ≡ false }
+    panics_only_if { ⊥ }
+    always io { specs.Own (λ calls. length calls ≤ 1) io.log }
+    requires* { specs.bytes_at place size }
+    spec { λ run. limited_to (λ _ _. no_effects) this-clauses run }
+{
+    value
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_item
+    (visibility_modifier)
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (primitive_type)))
+    (primitive_type)
+    (ghost_parameter
+      (identifier)
+      (antt_block
+        (antt_text)))
+    (contract_clause
+      (clause_keyword)
+      (antt_block
+        (antt_text)))
+    (contract_clause
+      (clause_keyword)
+      (antt_block
+        (antt_text)))
+    (contract_clause
+      (clause_keyword)
+      (antt_block
+        (antt_text)))
+    (contract_clause
+      (clause_keyword)
+      (identifier)
+      (antt_block
+        (antt_text)))
+    (contract_clause
+      (clause_keyword)
+      (raw_marker)
+      (antt_block
+        (antt_text)))
+    (contract_clause
+      (clause_keyword)
+      (antt_block
+        (antt_text)))
+    (block
+      (identifier))))
+
+================================================================================
+AnTT comments and strings don't end a clause
+================================================================================
+
+fn f() -> u8
+    ensures { result ≡ 1 -- a comment with } in it
+      ∧ g "}" {- also } -} ≡ «data» }
+{
+    1
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_item
+    (identifier)
+    (parameters)
+    (primitive_type)
+    (contract_clause
+      (clause_keyword)
+      (antt_block
+        (antt_text)))
+    (block
+      (integer_literal))))
+
+================================================================================
+A trait method and a closure with clauses
+================================================================================
+
+pub trait Score {
+    ghost value: { Self → ℕ };
+
+    fn score(&self) -> u8
+        ensures { result ≡ value self.now };
+}
+
+fn g() -> u8 {
+    let next = |n: u8| -> u8
+        requires { n < 9 }
+        ensures { result ≡ n + 1 }
+    { n + 1 };
+    next(1)
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (trait_item
+    (visibility_modifier)
+    (type_identifier)
+    (declaration_list
+      (ghost_item
+        (identifier)
+        (antt_block
+          (antt_text)))
+      (function_signature_item
+        (identifier)
+        (parameters
+          (self_parameter
+            (self)))
+        (primitive_type)
+        (contract_clause
+          (clause_keyword)
+          (antt_block
+            (antt_text))))))
+  (function_item
+    (identifier)
+    (parameters)
+    (primitive_type)
+    (block
+      (let_declaration
+        (identifier)
+        (closure_expression
+          (closure_parameters
+            (parameter
+              (identifier)
+              (primitive_type)))
+          (primitive_type)
+          (contract_clause
+            (clause_keyword)
+            (antt_block
+              (antt_text)))
+          (contract_clause
+            (clause_keyword)
+            (antt_block
+              (antt_text)))
+          (block
+            (binary_expression
+              (identifier)
+              (integer_literal)))))
+      (call_expression
+        (identifier)
+        (arguments
+          (integer_literal))))))
+
+================================================================================
+A word like spec in code is no clause
+================================================================================
+
+fn h(spec: bool) -> u8 {
+    if spec { 1 } else { 2 }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_item
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (primitive_type)))
+    (primitive_type)
+    (block
+      (expression_statement
+        (if_expression
+          (identifier)
+          (block
+            (integer_literal))
+          (else_clause
+            (block
+              (integer_literal))))))))

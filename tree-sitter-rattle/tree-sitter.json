@@ -1,0 +1,23 @@
+{
+  "grammars": [
+    {
+      "name": "rattle",
+      "camelcase": "Rattle",
+      "scope": "source.rattle",
+      "path": ".",
+      "file-types": ["rt"],
+      "highlights": ["queries/highlights.scm"],
+      "injections": ["queries/injections.scm"],
+      "locals": ["queries/locals.scm"],
+      "tags": ["queries/tags.scm"],
+      "injection-regex": "^rattle$"
+    }
+  ],
+  "metadata": {
+    "version": "0.1.0",
+    "license": "Apache-2.0",
+    "description": "Rattle grammar for tree-sitter: Rust plus AnTT contracts",
+    "links": { "repository": "https://github.com/ohernandezdev/rattlekit" }
+  },
+  "bindings": { "c": true, "go": false, "node": false, "python": false, "rust": false, "swift": false }
+}

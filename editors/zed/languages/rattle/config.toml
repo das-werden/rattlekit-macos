@@ -1,5 +1,5 @@
 name = "Rattle"
-grammar = "rust"
+grammar = "rattle"
 path_suffixes = ["rt"]
 line_comments = ["// ", "/// ", "//! "]
 block_comment = ["/* ", " */"]

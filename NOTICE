@@ -12,8 +12,8 @@ It includes or adapts the following work by Anthropic PBC, under the Apache Lice
   3237c1496.
 - crates/rattlekit-core/src/lexer.rs: the rules for where AnTT text inside a contract's braces
   ends are a port of rattle/compiler/syntax/src/antt_text.rt.
-- tree-sitter-rattle (when present) reuses the AnTT tree-sitter grammar from antt/editors/tree-sitter
-  for the text inside contracts.
+- tree-sitter-antt/: AnTT's tree-sitter grammar (antt/editors/tree-sitter) with words.json, which
+  tree-sitter-rattle injects into contracts; and the AnTT rules in tree-sitter-rattle/src/scanner.c.
 - tests/fixtures/sorted_search follows the templates in Rattle's skills/rattle/SKILL.md.
 - Goal names, clause keywords and the lint rules' descriptions follow Rattle's documentation
   (rattle/docs/GUIDE.md, REFERENCE.md, THREAT_MODEL.md and
@@ -24,3 +24,9 @@ those projects build on; rattlekit redistributes none of it beyond the files nam
 
 Third-party libraries that the binaries and the VS Code extension link or bundle keep their own
 licenses: tower-lsp, tokio, serde, serde_json (MIT or Apache-2.0); vscode-languageclient (MIT).
+
+tree-sitter-rattle extends tree-sitter-rust v0.24.0 (https://github.com/tree-sitter/tree-sitter-rust,
+MIT, Copyright (c) 2017 Maxim Sokolov): its grammar is vendored unchanged in
+tree-sitter-rattle/vendor/tree-sitter-rust/ with its LICENSE, and tree-sitter-rattle/src/scanner.c
+and queries/highlights.scm and tags.scm are adapted from it. tree-sitter-antt/ is AnTT's grammar
+from Rattle's antt/editors/tree-sitter (Apache-2.0, Anthropic PBC), copied with words.json.
