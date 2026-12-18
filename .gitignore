@@ -1,0 +1,7 @@
+/target
+node_modules/
+*.vsix
+/editors/vscode/out/
+/editors/vscode/server/
+/tree-sitter-rattle/build/
+/tree-sitter-rattle/*.so
