@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.2 (2026-12-18)
+
+- Hover on a method call shows the method of the receiver's declared type first: `v.push(x)`
+  with `v: Vec<u8>` shows `Vec::push` and its `ensures`, not another type's `push`.
+- Hover folds a long `spec` clause to `spec { … }`, so the rest of the contract stays in view.
+- A goal's message keeps the tactic's notes on their own lines, such as the values that break
+  it (`at balance = 4294967295, amount = 1`), apart from the goal's statement.
+- Goals of a crate with no `proofs/` folder no longer get the suggested proof stub mixed into
+  their statement.
+
 ## 0.1.1 (2026-12-18)
 
 - New icon: an orange snake that forms a check mark, on a dark rounded square.
