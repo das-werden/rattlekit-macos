@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.1 (2026-12-18)
+
+- New icon: an orange snake that forms a check mark, on a dark rounded square.
+
 ## 0.1.0 (2026-12-18)
 
 First release, the day after Rattle's research preview.

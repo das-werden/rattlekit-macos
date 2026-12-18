@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/media/logo-256.png" width="128" height="128" alt="rattlekit: an orange snake forming a check mark"></p>
+
 # rattlekit
 
 Editor support for [Rattle](https://github.com/anthropics/rattle), Anthropic's Rust-like language
@@ -72,7 +74,7 @@ cd editors/vscode && npm ci
 cargo build --release --target x86_64-unknown-linux-musl -p rattle-ls
 mkdir -p server && cp ../../target/x86_64-unknown-linux-musl/release/rattle-ls server/
 npx vsce package --target linux-x64
-code --install-extension rattle-language-support-linux-x64-0.1.0.vsix
+code --install-extension rattle-language-support-linux-x64-0.1.1.vsix
 ```
 
 Settings are under `rattle.*`: `proofMode` (`dev` or `build`), `proofOnSave`, `checkOnChange`,
@@ -259,6 +261,9 @@ delete it afterwards. Without Rattle the LSP tests skip; set `RATTLEKIT_REQUIRE_
 that an error.
 
 ## Credits and license
+
+The logo was made with OpenAI's image model for this project; its master is
+[`docs/media/logo-openai-1024.png`](docs/media/logo-openai-1024.png).
 
 Rattle and AnTT are by Anthropic PBC under the Apache License 2.0. rattlekit is Apache-2.0 too;
 see [LICENSE](LICENSE) and [NOTICE](NOTICE) for the parts that it copies or ports from Rattle and
