@@ -162,6 +162,120 @@ pub fn parse_build(text: &str) -> Vec<Rule> {
     rules
 }
 
+/// The `path` that a MODULE.bazel's `local_path_override(module_name = NAME, path = ..)` gives,
+/// as written: relative paths are relative to the module's folder. Keyword arguments may come in
+/// any order, with comments and either quote; other overrides are skipped.
+pub fn local_path_override(module: &str, name: &str) -> Option<String> {
+    let mut rest = module;
+    while let Some(at) = find_call(rest, "local_path_override") {
+        let args_start = at + "local_path_override".len();
+        let open = args_start + rest[args_start..].find('(')?;
+        let (args, end) = call_args(&rest[open + 1..])?;
+        if args.iter().any(|(k, v)| k == "module_name" && v == name) {
+            if let Some((_, v)) = args.iter().find(|(k, _)| k == "path") {
+                return Some(v.clone());
+            }
+        }
+        rest = &rest[open + 1 + end..];
+    }
+    None
+}
+
+/// The offset of a call of `name` that is a whole word and not in a comment.
+fn find_call(text: &str, name: &str) -> Option<usize> {
+    let mut from = 0;
+    while let Some(i) = text[from..].find(name) {
+        let at = from + i;
+        from = at + name.len();
+        let before = text[..at].chars().next_back();
+        let after = text[at + name.len()..].trim_start().chars().next();
+        let line_start = text[..at].rfind('\n').map(|n| n + 1).unwrap_or(0);
+        let commented = text[line_start..at].contains('#');
+        if before.is_none_or(|c| !(c.is_alphanumeric() || c == '_')) && after == Some('(') && !commented {
+            return Some(at);
+        }
+    }
+    None
+}
+
+/// The `key = "value"` arguments of a call whose text starts after its `(`, and the offset just past
+/// its `)`. Values that are not plain strings are kept as written.
+fn call_args(text: &str) -> Option<(Vec<(String, String)>, usize)> {
+    let mut args = Vec::new();
+    let mut key = String::new();
+    let mut value: Option<String> = None;
+    let mut chars = text.char_indices().peekable();
+    let mut depth = 0i32;
+    let mut raw = String::new();
+    let flush = |key: &mut String, value: &mut Option<String>, raw: &mut String, args: &mut Vec<(String, String)>| {
+        let k = key.trim().to_string();
+        if !k.is_empty() {
+            let v = value.take().unwrap_or_else(|| raw.trim().to_string());
+            args.push((k, v));
+        }
+        key.clear();
+        raw.clear();
+        *value = None;
+    };
+    let mut in_value = false;
+    while let Some((i, c)) = chars.next() {
+        match c {
+            '#' => {
+                while let Some(&(_, d)) = chars.peek() {
+                    if d == '\n' {
+                        break;
+                    }
+                    chars.next();
+                }
+            }
+            '"' | '\'' => {
+                let mut s = String::new();
+                while let Some((_, d)) = chars.next() {
+                    if d == '\\' {
+                        if let Some((_, e)) = chars.next() {
+                            s.push(e);
+                        }
+                    } else if d == c {
+                        break;
+                    } else {
+                        s.push(d);
+                    }
+                }
+                if in_value && depth == 0 && value.is_none() && raw.trim().is_empty() {
+                    value = Some(s);
+                } else {
+                    raw.push(c);
+                    raw.push_str(&s);
+                    raw.push(c);
+                }
+            }
+            '(' | '[' | '{' => {
+                depth += 1;
+                raw.push(c);
+            }
+            ')' | ']' | '}' if depth > 0 => {
+                depth -= 1;
+                raw.push(c);
+            }
+            ')' => {
+                flush(&mut key, &mut value, &mut raw, &mut args);
+                return Some((args, i + 1));
+            }
+            ',' if depth == 0 => {
+                flush(&mut key, &mut value, &mut raw, &mut args);
+                in_value = false;
+            }
+            '=' if depth == 0 && !in_value => {
+                key = raw.trim().to_string();
+                raw.clear();
+                in_value = true;
+            }
+            _ => raw.push(c),
+        }
+    }
+    None
+}
+
 /// What we know about the crate that holds a file.
 #[derive(Clone, Debug)]
 pub struct Crate {
@@ -229,15 +343,8 @@ impl Crate {
         }
         // local_path_override(module_name = "rattle", path = "..")
         let module = std::fs::read_to_string(self.module_root.join("MODULE.bazel")).ok()?;
-        let at = module.find("local_path_override")?;
-        let call = &module[at..];
-        let call = &call[..call.find(')').unwrap_or(call.len())];
-        if !call.contains("\"rattle\"") {
-            return None;
-        }
-        let path_at = call.find("path")?;
-        let path = call[path_at..].split('"').nth(1)?;
-        let p = self.module_root.join(path);
+        let path = local_path_override(&module, "rattle")?;
+        let p = self.module_root.join(path); // An absolute path replaces the root.
         Some(std::fs::canonicalize(&p).unwrap_or(p))
     }
 
@@ -349,6 +456,60 @@ impl FastCheck {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_local_path_override() {
+        let m = r#"module(name = "hits")
+bazel_dep(name = "rattle")
+# local_path_override(module_name = "rattle", path = "/commented/out")
+local_path_override(module_name = "other", path = "../other")
+local_path_override(
+    path = '../../rattle',  # before the name, single quotes
+    module_name = "rattle",
+)
+"#;
+        assert_eq!(local_path_override(m, "rattle").as_deref(), Some("../../rattle"));
+        assert_eq!(local_path_override(m, "other").as_deref(), Some("../other"));
+        assert_eq!(local_path_override(m, "missing"), None);
+        // The word `path` inside `local_path_override` is no argument (the 0.1.2 bug).
+        let m = r#"local_path_override(module_name = "rattle", path = "/opt/rattle/rattle")"#;
+        assert_eq!(local_path_override(m, "rattle").as_deref(), Some("/opt/rattle/rattle"));
+    }
+
+    fn external_module(path_for: impl Fn(&Path) -> String) -> (PathBuf, PathBuf, Crate) {
+        let base = std::env::temp_dir().join(format!("rattlekit-ext-{}-{}", std::process::id(), rand_suffix()));
+        let rattle = base.join("checkout/rattle");
+        std::fs::create_dir_all(rattle.join("compiler")).unwrap();
+        std::fs::create_dir_all(rattle.join("library/std")).unwrap();
+        let module = base.join("work/app");
+        std::fs::create_dir_all(module.join("src")).unwrap();
+        std::fs::write(
+            module.join("MODULE.bazel"),
+            format!("module(name = \"app\")\nbazel_dep(name = \"rattle\")\nlocal_path_override(module_name = \"rattle\", path = \"{}\")\n", path_for(&rattle)),
+        )
+        .unwrap();
+        std::fs::write(module.join("BUILD.bazel"), "rattle_binary(name = \"app\", deps = [\"@rattle//library/std\"])\n").unwrap();
+        std::fs::write(module.join("src/main.rt"), "fn main() {}\n").unwrap();
+        let krate = Crate::locate(&module.join("src/main.rt")).unwrap();
+        (base, rattle, krate)
+    }
+
+    fn rand_suffix() -> u64 {
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos() as u64
+    }
+
+    #[test]
+    fn rattle_root_of_an_external_module() {
+        // An absolute path.
+        let (base, rattle, krate) = external_module(|r| r.display().to_string());
+        assert_eq!(krate.rattle_root(), Some(std::fs::canonicalize(&rattle).unwrap()));
+        assert!(krate.depends_only_on_std());
+        std::fs::remove_dir_all(base).unwrap();
+        // A path relative to the module's folder, as Rattle's tests/outside has.
+        let (base, rattle, krate) = external_module(|_| "../../checkout/rattle".into());
+        assert_eq!(krate.rattle_root(), Some(std::fs::canonicalize(&rattle).unwrap()));
+        std::fs::remove_dir_all(base).unwrap();
+    }
 
     #[test]
     fn reads_rules() {

@@ -319,6 +319,62 @@ fn hover_symbols_definition_and_typing_errors() {
     }
 }
 
+/// A crate in its own Bazel module that gets Rattle from `local_path_override`, as Rattle's
+/// tests/outside does and the README recommends: hover and go to definition on a standard library
+/// method must find Rattle's library through the override's `path`, absolute or relative.
+#[test]
+fn std_hover_from_an_external_module() {
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(rattle) = rattle_src() else { return };
+    let rattle = std::fs::canonicalize(&rattle).unwrap();
+    let base = std::env::temp_dir().join(format!("rattlekit-outside-{}", std::process::id()));
+    std::fs::create_dir_all(&base).unwrap();
+    let base = std::fs::canonicalize(&base).unwrap();
+    let _cleanup = RemoveOnDrop(base.clone());
+    let up = "../".repeat(base.join("m").components().count() - 1);
+    let relative = format!("{up}{}", rattle.strip_prefix("/").unwrap().display());
+    for (tag, path) in [("absolute", rattle.display().to_string()), ("relative", relative)] {
+        let module = base.join(tag);
+        std::fs::create_dir_all(module.join("hits/src")).unwrap();
+        std::fs::write(
+            module.join("MODULE.bazel"),
+            format!("module(name = \"hits\")\nbazel_dep(name = \"rattle\")\nlocal_path_override(module_name = \"rattle\", path = \"{path}\")\n"),
+        )
+        .unwrap();
+        std::fs::write(
+            module.join("hits/BUILD.bazel"),
+            "load(\"@rattle//bazel:rules.bzl\", \"rattle_library\")\nrattle_library(name = \"hits\", deps = [\"@rattle//library/std\"])\n",
+        )
+        .unwrap();
+        let src = "pub fn hits(keys: &[u32]) -> Vec<usize> {\n    let mut found: Vec<usize> = Vec::new();\n    let mut i = 0;\n    while i < keys.len() {\n        found.push(i);\n        i += 1;\n    }\n    found\n}\n";
+        let file = module.join("hits/src/lib.rt");
+        std::fs::write(&file, src).unwrap();
+        let u = uri(&file);
+        let mut lsp = Lsp::start();
+        lsp.init(&module);
+        lsp.open(&u, src);
+
+        // `found.push(i)`: Vec::push's contract from Rattle's standard library.
+        let hover = lsp.request("textDocument/hover", json!({"textDocument": {"uri": u}, "position": {"line": 4, "character": 15}}));
+        let md = hover["contents"]["value"].as_str().unwrap_or_default().to_string();
+        assert!(md.contains("fn push"), "{tag}: {md}");
+        assert!(md.contains("self.new ≡ self.old ++ [ value ]"), "{tag}: {md}");
+
+        // Go to definition lands in Rattle's library.
+        let def = lsp.request("textDocument/definition", json!({"textDocument": {"uri": u}, "position": {"line": 4, "character": 15}}));
+        let target = def[0]["uri"].as_str().unwrap_or_default().to_string();
+        assert!(target.starts_with(&format!("file://{}/library/", rattle.display())), "{tag}: {def}");
+    }
+}
+
+struct RemoveOnDrop(PathBuf);
+
+impl Drop for RemoveOnDrop {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 #[test]
 fn proof_goals_on_save() {
     let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
