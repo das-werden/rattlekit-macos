@@ -1,0 +1,59 @@
+# Lints a Rattle repository and uploads the findings to GitHub code scanning.
+# Copy to .github/workflows/rattle-lint.yml.
+#
+# Two jobs:
+# - `static` needs no Rattle: it reads .rt files, BUILD files and scripts. Runs on GitHub's runners.
+# - `proofs` runs the real proof build, so it needs a bootstrapped Rattle (4-6 hours to build).
+#   It expects a self-hosted x86-64 Linux runner with the compiler at $RATTLE_SRC/build/rattle
+#   and Bazelisk as `bazel`. Remove it if you have none.
+
+name: rattle-lint
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+  security-events: write # upload-sarif
+
+jobs:
+  static:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install rattle-lint
+        run: cargo install --locked --git https://github.com/ohernandezdev/rattlekit rattle-lint
+      - name: Lint
+        # Findings go to code scanning; --fail-on never keeps the upload step running.
+        run: rattle-lint --format sarif --output rattle-lint.sarif --fail-on never .
+      - uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: rattle-lint.sarif
+          category: rattle-lint-static
+
+  proofs:
+    runs-on: [self-hosted, linux, x64, rattle]
+    env:
+      RATTLE_SRC: /opt/rattle/rattle # where your bootstrapped checkout lives
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install rattle-lint
+        run: cargo install --locked --git https://github.com/ohernandezdev/rattlekit rattle-lint
+      - name: Prove
+        # Keep the log even when the build fails: that is where the open goals are.
+        run: bazel build --color=no //... 2>&1 | tee proof.log || true
+      - name: Report unproved goals
+        run: |
+          rattle-lint --format sarif --output proofs.sarif \
+            --from-log proof.log --module-root "$GITHUB_WORKSPACE" \
+            --rule unproved-goal,compile-error --fail-on never .
+          # Fail the job on any open goal, after the report is written.
+          rattle-lint --from-log proof.log --module-root "$GITHUB_WORKSPACE" --rule unproved-goal .
+      - uses: github/codeql-action/upload-sarif@v3
+        if: always()
+        with:
+          sarif_file: proofs.sarif
+          category: rattle-lint-proofs

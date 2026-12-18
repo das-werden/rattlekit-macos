@@ -11,6 +11,9 @@ checker, but no editor support for `.rt` files. rattlekit adds it:
   them, syntax and type errors as you type, contracts on hover, outline, go to definition, and a
   "proved / not proved" code lens per function.
 - **A TextMate grammar** for `.rt`, with AnTT highlighted inside contract braces.
+- **rattle-lint**, a linter: unproved goals from the real compiler, contracts that mislead (from
+  Rattle's threat model), `unsafe` without a contract, foreign axioms, builds that skip proofs.
+  Human, JSON and SARIF output, and a GitHub Action.
 - **Editor packages**: VS Code (and VS Code forks via Open VSX), Neovim, Helix, Emacs, Zed and
   JetBrains IDEs.
 
@@ -113,6 +116,100 @@ go in `initializationOptions` (camelCase, as in VS Code without the `rattle.` pr
 grammar is [`editors/textmate/rattle.tmLanguage.json`](editors/textmate/rattle.tmLanguage.json); it
 embeds `source.antt` from [`antt.tmLanguage.json`](editors/textmate/antt.tmLanguage.json).
 
+## rattle-lint
+
+A linter whose rules read Rattle's own structures: the compiler's report of open goals, the
+contracts in `.rt` files, the `rattle_*` rules in BUILD files. Most come from Rattle's
+[threat model](https://github.com/anthropics/rattle/blob/main/rattle/docs/THREAT_MODEL_DETAILS.md),
+which lists contracts that the compiler accepts with no warning but that say less than they read.
+
+```sh
+cargo install --path crates/rattle-lint
+
+rattle-lint path/to/crate                      # static rules, human output
+rattle-lint --proofs dev path/to/crate         # also run the proof check and report open goals
+rattle-lint --format sarif -o out.sarif .      # for GitHub code scanning
+bazel build //... 2>&1 | tee proof.log; rattle-lint --from-log proof.log .   # goals from a CI log
+```
+
+```text
+warning[spaceless-operator]: `n+1` is one name in AnTT, not an expression; put spaces around `+`
+  --> src/lib.rt:18:24
+   |
+18 |     ensures { result ≡ n+1 }
+   |                        ^^^
+   = help: In AnTT, `n+1` and `x∷[]` are single names. Put spaces around every operator: `n + 1`, `x ∷ []`.
+```
+
+Formats: `human` (default), `json`, `sarif` (2.1.0, validated against the OASIS schema). It exits
+with 1 when a finding is at least `--fail-on` (default `error`), 2 on bad usage. `--rule` and
+`--disable` pick rules; `--list-rules` lists them. [`examples/github-action/rattle-lint.yml`](examples/github-action/rattle-lint.yml)
+runs it in GitHub Actions and uploads to code scanning. rattle-ls runs the static rules on open
+files too (setting `lint`).
+
+On Rattle's own repository (8,007 `.rt` files) the static rules take 1.4 s. Most of what they find
+there is `missing-contract` (5,903: Rattle's guide says most of the library has no functional
+contracts yet) and test fixtures that break rules on purpose; the clause rules
+(`misleading-pattern`, `spaceless-operator`, `mixed-script`, `hash-collision`) find nothing in it.
+
+### Rules
+
+#### unproved-goal
+
+*error*. A goal that the crate's tactic and proofs don't prove. Read the goal and the facts the compiler prints. If the goal is false, fix the code, its contract or an invariant; otherwise answer it in proofs/.
+
+#### compile-error
+
+*error*. An error that the compiler reported while checking proofs. Fix the error; no proof is checked until the crate compiles.
+
+#### unproved-build
+
+*warning*. A build file, flag or script that skips proofs. `proved = False`, `proves_on_build = False`, `unproved = [..]` and `rattle build --unproved` build code that no theorem covers; in Rattle such code can corrupt memory even when it is safe. Keep them out of release paths.
+
+#### ffi-axiom
+
+*warning*. A foreign function, whose contract is taken as an axiom. A verified program that calls foreign code assumes each foreign contract; one false axiom voids every guarantee, memory safety included (THREAT_MODEL.md, With foreign code). A clause-free import is assumed safe at any arguments. Read each contract as the logic means it, and prefer `&mut` or `requires*` for pointers.
+
+#### proof-axioms
+
+*note*. A crate that lets its proofs use axioms. Every verdict that depends on this crate holds only if these axioms do (THREAT_MODEL.md, With axioms in proofs).
+
+#### missing-contract
+
+*warning*. A public function in a `#![total]` crate with no `requires` or `ensures`. Its proof shows only that it is safe and total; it promises callers nothing about its result. State what it computes with `ensures`.
+
+#### unchecked-unsafe
+
+*warning*. An `unsafe` block in a function that has no contract. Rattle verifies unsafe code, but the facts it relies on have to come from the function's contract. With none, it must hold for any argument, which usually needs a proof by hand; state the precondition with `requires` or `requires*`.
+
+#### misleading-pattern
+
+*warning*. A constant's name or a suffixed literal in a clause's pattern, which binds a variable and matches anything. `Some LIMIT ↦ ..` matches any `Some`, and so do `Some 1u8`, `Some -1` and `Some 'a'` (THREAT_MODEL_DETAILS.md, Contracts that mislead). Compare instead: `result ≡ Some types.LIMIT`.
+
+#### spaceless-operator
+
+*warning*. An operator with no spaces around it in a clause, which AnTT reads as part of a name. In AnTT, `n+1` and `x∷[]` are single names. Put spaces around every operator: `n + 1`, `x ∷ []`.
+
+#### new-in-requires
+
+*warning*. A reference's `.new` in a precondition. `.new` is the value when the borrow ends, so a `requires` that reads it can make the contract empty (THREAT_MODEL_DETAILS.md). Use `.old` for the value at the call.
+
+#### io-without-always
+
+*warning*. A function with `requires io` or `ensures io` but no `always io`. Without `always io`, a function may do any IO between its start and its end; `ensures io { .. }` alone allows any system call (THREAT_MODEL_DETAILS.md).
+
+#### trivial-clause
+
+*warning*. `ensures { ⊤ }`, which says nothing, or `requires { ⊥ }`, which no caller can meet. A clause that is `⊤` leaves no goal, and a `requires` that is `⊥` makes every claim about the function vacuous.
+
+#### hash-collision
+
+*warning*. A claim that allows an unnamed hash collision, which is always true. `result ≡ file ⊎ Collision` holds of any result, since some two inputs always share a hash. Name the inputs: `result ≡ file ⊎ Collide result file` (REFERENCE.md).
+
+#### mixed-script
+
+*warning*. A name that mixes Latin letters with look-alike Cyrillic or Greek ones. A name can look like another, such as `result`, through a letter from another alphabet (THREAT_MODEL_DETAILS.md). Retype it in one script.
+
 ## Honest limits
 
 - **Rattle is a research preview.** Its syntax and its compiler's messages will change, and
@@ -131,7 +228,7 @@ embeds `source.antt` from [`antt.tmLanguage.json`](editors/textmate/antt.tmLangu
 ## Development
 
 ```sh
-cargo test                                # Rust unit tests, and LSP tests against a real Rattle
+cargo test                                # unit tests; LSP and linter tests against a real Rattle
 cd editors/vscode && npm test             # TextMate grammar tests
 cd editors/vscode/e2e && npm ci && xvfb-run -a -s "-screen 0 3840x2400x24" env SCALE=2 node run.mjs
 ```

@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use rattlekit_core::compiler::{self, Severity};
 use rattlekit_core::diagnostics::{self, FileDiagnostic, Lines};
+use rattlekit_core::lint;
 use rattlekit_core::outline::{Item, ItemKind};
 use rattlekit_core::project::{self, Crate, FastCheck, ProofMode};
 use serde::{Deserialize, Serialize};
@@ -35,6 +36,8 @@ pub struct Config {
     pub niceness: i32,
     pub timeout_secs: u64,
     pub code_lens: bool,
+    /// Run rattle-lint's static rules on open files.
+    pub lint: bool,
 }
 
 impl Default for Config {
@@ -49,6 +52,7 @@ impl Default for Config {
             niceness: 0,
             timeout_secs: 900,
             code_lens: true,
+            lint: true,
         }
     }
 }
@@ -100,6 +104,8 @@ struct State {
     config: Config,
     crates: HashMap<String, CrateState>,
     index: Index,
+    /// rattle-lint's findings per open file, with the label of its crate.
+    lint: HashMap<PathBuf, (String, Vec<FileDiagnostic>)>,
 }
 
 #[derive(Clone)]
@@ -155,7 +161,7 @@ fn to_lsp(d: &FileDiagnostic, lines: &dyn Lines) -> Diagnostic {
         range: lsp_range(lines, &d.path, &d.range),
         severity: Some(severity(d.severity)),
         code: Some(NumberOrString::String(d.code.clone())),
-        source: Some("rattle".into()),
+        source: Some(if matches!(d.code.as_str(), "unproved-goal" | "compiler" | "compile-error") { "rattle".into() } else { "rattle-lint".into() }),
         message: d.message.clone(),
         related_information: if related.is_empty() { None } else { Some(related) },
         data: d.answer.as_ref().map(|a| serde_json::json!({ "answer": a })),
@@ -286,12 +292,13 @@ impl Backend {
     async fn publish(&self, label: &str) {
         let batches: Vec<(PathBuf, Vec<Diagnostic>)> = {
             let mut st = self.state.lock().unwrap();
-            let State { docs, crates, .. } = &mut *st;
+            let State { docs, crates, lint, .. } = &mut *st;
             let Some(cs) = crates.get_mut(label) else { return };
             let lines = Buffers(docs);
             let mut by_file: HashMap<PathBuf, Vec<Diagnostic>> = HashMap::new();
             let mut seen = HashSet::new();
-            for d in cs.check_diags.iter().chain(cs.proof_diags.iter()) {
+            let linted = lint.values().filter(|(l, _)| l == label).flat_map(|(_, d)| d.iter());
+            for d in cs.check_diags.iter().chain(cs.proof_diags.iter()).chain(linted) {
                 let key = (d.path.clone(), d.range, d.message.clone());
                 if !seen.insert(key) {
                     continue;
@@ -458,6 +465,31 @@ impl Backend {
         self.publish(&label).await;
     }
 
+    /// Runs the static lint rules on an open file and publishes its crate's diagnostics.
+    async fn lint_file(&self, path: &Path) {
+        let label = {
+            let mut st = self.state.lock().unwrap();
+            if !st.config.lint || !path.extension().is_some_and(|e| e == "rt") {
+                return;
+            }
+            let Some(text) = st.docs.get(path).cloned() else { return };
+            let krate = Crate::locate(path);
+            let label = krate.as_ref().map(|k| k.label()).unwrap_or_else(|| format!("file:{}", path.display()));
+            let facts = match &krate {
+                Some(k) if k.root_file != path => {
+                    let open = st.docs.get(&k.root_file).cloned();
+                    st.index.load(&k.root_file, open.as_deref()).map(|p| lint::CrateFacts::of_root(&p.outline)).unwrap_or_default()
+                }
+                _ => lint::CrateFacts::default(),
+            };
+            let found = lint::lint_source(path, &text, &facts);
+            st.lint.insert(path.to_path_buf(), (label.clone(), found));
+            st.crates.entry(label.clone()).or_default();
+            label
+        };
+        self.publish(&label).await;
+    }
+
     /// The crate's files, with the editor's text where a file is open.
     fn crate_files(st: &State, krate: &Crate) -> Vec<(PathBuf, Option<String>)> {
         krate.source_files().into_iter().map(|p| { let t = st.docs.get(&p).cloned(); (p, t) }).collect()
@@ -559,6 +591,7 @@ impl LanguageServer for Backend {
     async fn did_open(&self, params: DidOpenTextDocumentParams) {
         let Some(path) = path_of(&params.text_document.uri) else { return };
         self.state.lock().unwrap().docs.insert(path.clone(), params.text_document.text);
+        self.lint_file(&path).await;
         self.schedule_check(&path);
     }
 
@@ -567,6 +600,7 @@ impl LanguageServer for Backend {
         if let Some(change) = params.content_changes.into_iter().last() {
             self.state.lock().unwrap().docs.insert(path.clone(), change.text);
         }
+        self.lint_file(&path).await;
         self.schedule_check(&path);
     }
 
@@ -581,6 +615,7 @@ impl LanguageServer for Backend {
         let Some(path) = path_of(&params.text_document.uri) else { return };
         let mut st = self.state.lock().unwrap();
         st.docs.remove(&path);
+        st.lint.remove(&path);
         st.index.forget_editor_text(&path);
     }
 

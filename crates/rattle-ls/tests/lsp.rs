@@ -307,9 +307,16 @@ fn hover_symbols_definition_and_typing_errors() {
     assert_eq!(first["code"], "compiler");
 
     // Fixing it clears the diagnostics.
+    // (Lint publishes at once, with the last check's errors, until the new check ends.)
     lsp.change(&u, 3, &text);
-    let diags = lsp.diagnostics(&u, Duration::from_secs(60));
-    assert!(diags.is_empty(), "{diags:#?}");
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let diags = lsp.diagnostics(&u, Duration::from_secs(60));
+        if diags.is_empty() {
+            break;
+        }
+        assert!(Instant::now() < deadline, "{diags:#?}");
+    }
 }
 
 #[test]
@@ -378,4 +385,29 @@ fn proof_goals_on_save() {
     assert_eq!(done["params"]["state"], "proved");
     let diags = lsp.latest_diagnostics(&u);
     assert!(diags.iter().all(|d| d["code"] != "unproved-goal"), "{diags:#?}");
+}
+
+#[test]
+fn lint_rules_on_open_files() {
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/lint_demo/src/lib.rt");
+    let u = uri(&file);
+    let text = std::fs::read_to_string(&file).unwrap();
+    let mut lsp = Lsp::start();
+    lsp.init(file.parent().unwrap());
+    lsp.open(&u, &text);
+    let diags = lsp.diagnostics(&u, Duration::from_secs(30));
+    let codes: Vec<&str> = diags.iter().map(|d| d["code"].as_str().unwrap()).collect();
+    for want in ["missing-contract", "misleading-pattern", "spaceless-operator", "new-in-requires", "trivial-clause", "unchecked-unsafe", "io-without-always", "mixed-script", "ffi-axiom"] {
+        assert!(codes.contains(&want), "{want} missing from {codes:?}");
+    }
+    let sp = diags.iter().find(|d| d["code"] == "spaceless-operator").unwrap();
+    assert_eq!(sp["source"], "rattle-lint");
+    assert_eq!(range(sp), (17, 23, 17, 26));
+    assert_eq!(sp["severity"], 2);
+
+    // Fixing the operator clears that finding as you type.
+    lsp.change(&u, 2, &text.replace("result ≡ n+1", "result ≡ n + 1"));
+    let diags = lsp.diagnostics(&u, Duration::from_secs(30));
+    assert!(diags.iter().all(|d| d["code"] != "spaceless-operator"));
 }

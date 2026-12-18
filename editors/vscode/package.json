@@ -184,6 +184,11 @@
           "type": "string",
           "default": "",
           "markdownDescription": "Path to the `antt` executable, whose `antt lsp` serves `.antt` files. Empty tries `antt` on `PATH`; if none is found, `.antt` files get highlighting only."
+        },
+        "rattle.lint": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Run rattle-lint's static rules (contracts that mislead, `unsafe` without a contract, foreign axioms…) on open `.rt` files."
         }
       }
     }

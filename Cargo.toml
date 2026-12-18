@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/rattlekit-core", "crates/rattle-ls"]
+members = ["crates/rattlekit-core", "crates/rattle-ls", "crates/rattle-lint"]
 
 [workspace.package]
 version = "0.1.0"

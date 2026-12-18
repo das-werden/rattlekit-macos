@@ -10,5 +10,6 @@ pub mod compiler;
 pub mod diagnostics;
 pub mod goals;
 pub mod lexer;
+pub mod lint;
 pub mod outline;
 pub mod project;

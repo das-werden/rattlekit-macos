@@ -1,0 +1,8 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+rattle_library(
+    name = "lint_demo",
+    deps = ["@rattle//library/std"],
+    proved = False,
+    axioms = ["Prim.Axiom.lem"],
+)

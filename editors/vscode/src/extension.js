@@ -28,6 +28,7 @@ function settings() {
     niceness: c.get("niceness") || 0,
     timeoutSecs: c.get("timeoutSecs") || 900,
     codeLens: c.get("codeLens", true),
+    lint: c.get("lint", true),
   };
 }
 

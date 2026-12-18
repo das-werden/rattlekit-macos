@@ -1,0 +1,2 @@
+# A module for rattle-lint's tests. It is never built.
+module(name = "lint_demo")

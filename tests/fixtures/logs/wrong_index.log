@@ -1,0 +1,51 @@
+Computing main repo mapping: 
+Loading: 
+Loading: 0 packages loaded
+Analyzing: target //tests/programs/sorted_search:sorted_search (0 packages loaded, 0 targets configured)
+Analyzing: target //tests/programs/sorted_search:sorted_search (0 packages loaded, 0 targets configured)
+
+INFO: Analyzed target //tests/programs/sorted_search:sorted_search (0 packages loaded, 0 targets configured).
+ERROR: /home/omar/tools/rattle-try/src/rattle/tests/programs/sorted_search/BUILD.bazel:3:14: Checking the theorem of //tests/programs/sorted_search:sorted_search failed: (Exit 1): rattle failed: error executing RattleTheorem command (from _binary rule target //tests/programs/sorted_search:sorted_search) bazel-out/k8-fastbuild/bin/rattle theorem --crate-name sorted_search --output bazel-out/k8-fastbuild/bin/tests/programs/sorted_search/sorted_search.theorem --threads 12 --logic-hashes ... (remaining 111 arguments skipped)
+
+Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging
+error: `search` has goals that its tactic doesn't prove
+ --> tests/programs/sorted_search/src/main.rt:9:1
+  |
+9 | pub fn search(items: &[u32], key: u32) -> Option<usize>
+  | ^
+    given loop-low : search-loop-low → Type κ
+    given loop-low-measure : search-loop-low-measure → ℕ
+      -- search-loop-low is { this-call : ThisCall; args : { items : slice-RefSlice-Value ℕ; key : ℕ; }; items : slice-RefSlice-Value ℕ; key : ℕ; low : ℕ; low-initial : ℕ; high : ℕ; high-initial : ℕ; target : Target; }
+      -- search-loop-low-measure is { args : { items : List ℕ; key : ℕ; }; items : List ℕ; key : ℕ; low : ℕ; high : ℕ; }
+      this-call : ThisCall
+      args : { items : slice-RefSlice-Value ℕ; key : ℕ; }
+      requires : ⟦sorted : specs.Sorted items.now⟧ where items = args.items
+      target : Target
+      target-width : address_space target ≡ 2 ^ usize_bits
+      wide_words : { pointer_size : target.pointer_size ≡ bits64; address_space : address_space target ≡ 2 ^ 64; }
+      ranges : { items-length : (2 * (length args.items.now)) < (address_space target); items-items : EachItem ℕ (λ item. item < (2 ^ 32)) args.items.now; key : args.key < (2 ^ 32); }
+      len-high : { result : ℕ; ensures : { value : ⟦result ≡ length self.now⟧ where self = args.items, result = len-high.result; }; range : len-high.result < (address_space target); }
+      loop-low : { low : ℕ; high : ℕ; invariant : search.loop-low { this-call = this-call; args = args; items = args.items; key = args.key; low = loop-low.low; high = loop-low.high; low-initial = 0; high-initial = len-high.result; target = target; }; }
+      ranges-loop-low : { low : loop-low.low < (address_space target); high : loop-low.high < (address_space target); }
+      loop-low-test : { is : loop-low.low < loop-low.high; }
+      mid : { result : ℕ; is : mid.result ≡ loop-low.low + ((loop-low.high - loop-low.low) / 2); range : mid.result < (address_space target); }
+      element-items : { value : ℕ; is : get_elem? args.items.now mid.result ≡ Some element-items.value; }
+      ranges-x : { x : element-items.value < (2 ^ 32); }
+      if-x-key : { is : element-items.value ≡ args.key; }
+    goal returns-then-x-key-clause-hit, line 20 : ⟦(i : ℕ) → result ≡ Some i → get_elem? items.now i ≡ Some key⟧ where items = args.items, key = args.key, result = option-Option-make-Some ℕ loop-low.low
+    if a goal is false, fix the code, its contract or an invariant
+    otherwise answer each goal in proofs/, like this:
+      from RattleGenerated.Prelude use ThisTarget
+      mod proofs ⦃this_target : ThisTarget⦄ where
+      from Rattle.sorted_search.crate.needs use search-returns-then-x-key-clause-hit-goal
+      pub search-returns-then-x-key-clause-hit {𝓁} : search-returns-then-x-key-clause-hit-goal {𝓁}
+      -- A tactic sees inside an `unfoldable` spec only with the line `unfolding NAME` here.
+      search-returns-then-x-key-clause-hit known = grind_qf
+
+found 1 error
+INFO: Found 1 target...
+Target //tests/programs/sorted_search:sorted_search failed to build
+Use --verbose_failures to see the command lines of failed build steps.
+INFO: Elapsed time: 2.144s, Critical Path: 1.90s
+INFO: 4 processes: 2 internal, 2 processwrapper-sandbox.
+ERROR: Build did NOT complete successfully

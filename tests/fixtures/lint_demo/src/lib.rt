@@ -1,0 +1,55 @@
+//! One example of each of rattle-lint's static rules.
+#![total]
+
+pub const LIMIT: u8 = 10;
+
+pub fn double(x: u8) -> u8 {
+    x.wrapping_mul(2)
+}
+
+pub fn capped(x: u8) -> Option<u8>
+    ensures { elim result [ Some LIMIT ↦ ⊤ | None ↦ ⊥ ] }
+{
+    if x < LIMIT { Some(x) } else { None }
+}
+
+pub fn next(n: u8) -> u8
+    requires { n < 255 }
+    ensures { result ≡ n+1 }
+{
+    n + 1
+}
+
+pub fn reset(v: &mut u8)
+    requires { v.new ≡ 0 }
+    ensures { v.new ≡ 0 }
+{
+    *v = 0;
+}
+
+pub fn first(p: *const u8) -> u8
+    ensures { ⊤ }
+{
+    0
+}
+
+fn peek(p: *const u8) -> u8 {
+    unsafe { *p }
+}
+
+pub fn greet() -> usize
+    ensures io { length io.new ≡ 1 }
+{
+    1
+}
+
+pub fn same(a: u8) -> u8
+    ensures { rеsult ≡ a }
+{
+    a
+}
+
+extern "C" {
+    fn abs(x: i32) -> i32
+        ensures { result ≡ x };
+}

@@ -429,6 +429,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "rattle-lint"
+version = "0.1.0"
+dependencies = [
+ "rattlekit-core",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "rattle-ls"
 version = "0.1.0"
 dependencies = [
