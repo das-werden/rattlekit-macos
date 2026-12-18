@@ -3,6 +3,7 @@
 ## 0.1.1 (2026-12-18)
 
 - New icon: an orange snake that forms a check mark, on a dark rounded square.
+- The listing's screenshots load: their links now point at `editors/vscode/images` on GitHub.
 
 ## 0.1.0 (2026-12-18)
 

@@ -5,7 +5,7 @@ Anthropic whose contracts and proofs are written in AnTT. **This extension is un
 made, endorsed or supported by Anthropic. It is part of
 [rattlekit](https://github.com/ohernandezdev/rattlekit), Apache-2.0.
 
-![A goal that the tactic doesn't prove, shown on the `return` that made it](images/screenshot-goal.png)
+![A goal that the tactic doesn't prove, shown on the `return` that made it](https://raw.githubusercontent.com/ohernandezdev/rattlekit/main/editors/vscode/images/screenshot-goal.png)
 
 ## What it does
 
@@ -14,7 +14,7 @@ made, endorsed or supported by Anthropic. It is part of
   that the tactic doesn't prove is underlined on the code that made it: the `return`, the index
   `items[mid]`, the loop's `while`, the call whose `requires` you must show. The message has the
   goal's name and its statement, and the stub that the compiler suggests for `proofs/`.
-![Hover a call to read the contract it must meet](images/screenshot-contract.png)
+![Hover a call to read the contract it must meet](https://raw.githubusercontent.com/ohernandezdev/rattlekit/main/editors/vscode/images/screenshot-contract.png)
 
 - **Errors as you type.** Syntax and type errors come from `rattle build --unproved` on a copy of the
   crate, so you see them before you save.
