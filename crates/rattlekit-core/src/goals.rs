@@ -15,6 +15,62 @@
 //!
 //! Anything else gets the line's text without its indentation.
 
+/// What a goal asks, in words, from its name; `None` if the name is of no known form.
+pub fn summary(goal: &str) -> Option<String> {
+    if let Some(rest) = goal.strip_prefix("loop-") {
+        let mut parts = rest.rsplitn(2, '-');
+        let what = parts.next()?;
+        let var = parts.next().unwrap_or("?");
+        return Some(match what {
+            "init" => format!("loop `{var}`'s invariant is not proved on entry"),
+            "preserved" => format!("loop `{var}`'s invariant is not proved to be kept by each turn"),
+            "smaller" => format!("loop `{var}`'s measure is not proved to decrease"),
+            "finite" => format!("loop `{var}`'s iterator is not proved finite"),
+            "bounded" => format!("loop `{var}`'s measure is not proved to start within its bound"),
+            "settled" => format!("loop `{var}`'s measure may depend on a borrow's last value"),
+            other => format!("loop `{var}`: `{other}` is not proved"),
+        });
+    }
+    if let Some(rest) = goal.strip_prefix("returns") {
+        return Some(match rest.split_once("clause-") {
+            Some((_, clause)) => format!("`ensures {clause}` is not proved at this return"),
+            None => "the `ensures` is not proved at this return".to_string(),
+        });
+    }
+    if goal == "prove" || goal.starts_with("prove-") {
+        return Some("this `prove!` is not proved".into());
+    }
+    let (kind, var) = goal.split_once('-')?;
+    if kind.starts_with("in_bounds") {
+        return Some(format!("the index into `{var}` may be out of bounds"));
+    }
+    if let Some(op) = kind.strip_prefix("overflow_") {
+        return Some(format!("this `{op}` may overflow (its value goes to `{var}`)"));
+    }
+    if kind.starts_with("nonzero") {
+        return Some(format!("the divisor may be zero (the result goes to `{var}`)"));
+    }
+    if kind.starts_with("not_nan") {
+        return Some(format!("this float operation may give NaN (its value goes to `{var}`)"));
+    }
+    if kind == "cast" {
+        return Some(format!("the value may not fit the cast to `{var}`'s type"));
+    }
+    if kind == "invariant_of" {
+        return Some(format!("`{var}`'s type invariant is not proved here"));
+    }
+    if let Some(clause) = var.strip_prefix("requires") {
+        return Some(match clause.strip_prefix("-clause-") {
+            Some(name) => format!("`{kind}`'s `requires {name}` is not proved at this call"),
+            None => format!("`{kind}`'s `requires` is not proved at this call"),
+        });
+    }
+    if var.ends_with("ends") {
+        return Some(format!("the call to `{kind}` is not proved to end"));
+    }
+    None
+}
+
 /// A range in characters within one line: `[start, end)`.
 pub type Columns = (usize, usize);
 
@@ -282,6 +338,16 @@ mod tests {
     fn fallback_is_the_line() {
         assert_eq!(pick("    x + y", "something-else"), "x + y");
         assert_eq!(pick("    None", "returns-clause-miss"), "None");
+    }
+
+    #[test]
+    fn summaries() {
+        assert_eq!(summary("returns-then-x-key-clause-hit").unwrap(), "`ensures hit` is not proved at this return");
+        assert_eq!(summary("in_bounds-items").unwrap(), "the index into `items` may be out of bounds");
+        assert_eq!(summary("loop-low-preserved").unwrap(), "loop `low`'s invariant is not proved to be kept by each turn");
+        assert_eq!(summary("search-requires-clause-sorted").unwrap(), "`search`'s `requires sorted` is not proved at this call");
+        assert_eq!(summary("overflow_add-mid").unwrap(), "this `add` may overflow (its value goes to `mid`)");
+        assert_eq!(summary("weird"), None);
     }
 
     #[test]

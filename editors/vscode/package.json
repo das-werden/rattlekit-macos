@@ -1,0 +1,206 @@
+{
+  "name": "rattle-language-support",
+  "displayName": "Rattle Language Support (unofficial)",
+  "description": "Unofficial editor support for Anthropic's Rattle language: proof goals from the real compiler as squiggles, contracts on hover, syntax highlighting with AnTT inside contracts.",
+  "version": "0.1.0",
+  "publisher": "ohernandezdev",
+  "license": "Apache-2.0",
+  "icon": "images/icon.png",
+  "galleryBanner": {
+    "color": "#1f1a17",
+    "theme": "dark"
+  },
+  "homepage": "https://github.com/ohernandezdev/rattlekit#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ohernandezdev/rattlekit.git"
+  },
+  "bugs": {
+    "url": "https://github.com/ohernandezdev/rattlekit/issues"
+  },
+  "engines": {
+    "vscode": "^1.82.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Linters",
+    "Snippets"
+  ],
+  "keywords": [
+    "rattle",
+    "antt",
+    "verification",
+    "formal methods",
+    "proofs",
+    "contracts",
+    "rust",
+    "lsp"
+  ],
+  "activationEvents": [
+    "workspaceContains:**/*.rt"
+  ],
+  "main": "./out/extension.js",
+  "contributes": {
+    "languages": [
+      {
+        "id": "rattle",
+        "aliases": [
+          "Rattle",
+          "rattle"
+        ],
+        "extensions": [
+          ".rt"
+        ],
+        "configuration": "./language-configuration.json",
+        "icon": {
+          "light": "./images/file-icon.svg",
+          "dark": "./images/file-icon.svg"
+        }
+      },
+      {
+        "id": "antt",
+        "aliases": [
+          "AnTT",
+          "antt"
+        ],
+        "extensions": [
+          ".antt"
+        ],
+        "configuration": "./antt-language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "rattle",
+        "scopeName": "source.rattle",
+        "path": "./syntaxes/rattle.tmLanguage.json",
+        "embeddedLanguages": {
+          "meta.embedded.block.antt": "antt"
+        }
+      },
+      {
+        "language": "antt",
+        "scopeName": "source.antt",
+        "path": "./syntaxes/antt.tmLanguage.json"
+      }
+    ],
+    "snippets": [
+      {
+        "language": "rattle",
+        "path": "./snippets/rattle.json"
+      }
+    ],
+    "commands": [
+      {
+        "command": "rattle.prove",
+        "title": "Rattle: Prove this crate now",
+        "icon": "$(verified)"
+      },
+      {
+        "command": "rattle.restartServer",
+        "title": "Rattle: Restart language server"
+      },
+      {
+        "command": "rattle.showOutput",
+        "title": "Rattle: Show language server output"
+      }
+    ],
+    "menus": {
+      "editor/title": [
+        {
+          "command": "rattle.prove",
+          "when": "editorLangId == rattle",
+          "group": "navigation"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Rattle",
+      "properties": {
+        "rattle.server.path": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Path to `rattle-ls`. Empty uses the one bundled with the extension, then `rattle-ls` on `PATH`."
+        },
+        "rattle.bazel": {
+          "type": "string",
+          "default": "bazel",
+          "markdownDescription": "The Bazel or Bazelisk command that builds and proves Rattle crates."
+        },
+        "rattle.proofMode": {
+          "type": "string",
+          "enum": [
+            "dev",
+            "build"
+          ],
+          "enumDescriptions": [
+            "bazel run //pkg:name.dev: a cached trial, about 2 s for a small crate; no verdict.",
+            "bazel build //pkg:name: the full build that gives a verdict; slower."
+          ],
+          "default": "dev",
+          "markdownDescription": "How saving a file checks the crate's proofs."
+        },
+        "rattle.proofOnSave": {
+          "type": "boolean",
+          "default": true,
+          "description": "Check the crate's proofs when a .rt file is saved."
+        },
+        "rattle.checkOnChange": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "As you type, run `rattle build --unproved` on a copy of the crate for syntax and type errors (needs a built `rattle` and the library's `.rti` files)."
+        },
+        "rattle.compiler": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Path to the `rattle` compiler for the check as you type. Empty finds `build/rattle` in the Rattle module."
+        },
+        "rattle.bazelArgs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "description": "Extra arguments for Bazel."
+        },
+        "rattle.niceness": {
+          "type": "integer",
+          "default": 0,
+          "minimum": 0,
+          "maximum": 19,
+          "markdownDescription": "Run checks under `nice -n N` when above 0."
+        },
+        "rattle.timeoutSecs": {
+          "type": "integer",
+          "default": 900,
+          "description": "Give up on a proof check after this many seconds."
+        },
+        "rattle.codeLens": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show whether the last check proved each function."
+        },
+        "rattle.antt.path": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Path to the `antt` executable, whose `antt lsp` serves `.antt` files. Empty tries `antt` on `PATH`; if none is found, `.antt` files get highlighting only."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "sync": "node scripts/sync.js",
+    "build": "node scripts/sync.js && esbuild src/extension.js --bundle --platform=node --format=cjs --external:vscode --outfile=out/extension.js --minify",
+    "test": "node scripts/sync.js && node --test test/",
+    "vscode:prepublish": "npm run build",
+    "package": "vsce package --target linux-x64"
+  },
+  "devDependencies": {
+    "@vscode/vsce": "3.6.0",
+    "esbuild": "0.25.9",
+    "ovsx": "0.10.5",
+    "vscode-languageclient": "9.0.1",
+    "vscode-oniguruma": "2.0.1",
+    "vscode-textmate": "9.2.0"
+  }
+}

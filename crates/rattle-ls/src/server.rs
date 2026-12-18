@@ -529,7 +529,7 @@ impl LanguageServer for Backend {
                 definition_provider: Some(OneOf::Left(true)),
                 document_symbol_provider: Some(OneOf::Left(true)),
                 code_lens_provider: Some(CodeLensOptions { resolve_provider: Some(false) }),
-                execute_command_provider: Some(ExecuteCommandOptions { commands: vec!["rattle.prove".into()], ..Default::default() }),
+                execute_command_provider: Some(ExecuteCommandOptions { commands: vec!["rattle-ls.prove".into()], ..Default::default() }),
                 ..Default::default()
             },
         })
@@ -708,7 +708,7 @@ impl LanguageServer for Backend {
             let title = Self::fn_status(&st, &label, &name).unwrap_or_else(|| "▶ prove".into());
             lenses.push(CodeLens {
                 range,
-                command: Some(Command { title, command: "rattle.prove".into(), arguments: Some(vec![Value::String(uri.to_string())]) }),
+                command: Some(Command { title, command: "rattle-ls.prove".into(), arguments: Some(vec![Value::String(uri.to_string())]) }),
                 data: None,
             });
         }
@@ -716,7 +716,7 @@ impl LanguageServer for Backend {
     }
 
     async fn execute_command(&self, params: ExecuteCommandParams) -> Result<Option<Value>> {
-        if params.command == "rattle.prove" {
+        if params.command == "rattle-ls.prove" || params.command == "rattle.prove" {
             let uri = params.arguments.first().and_then(|a| a.as_str()).and_then(|u| Url::parse(u).ok());
             if let Some(path) = uri.as_ref().and_then(path_of) {
                 self.start_proof(&path);

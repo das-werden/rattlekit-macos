@@ -85,7 +85,10 @@ pub fn from_report(report: &Report, map_path: &dyn Fn(&str) -> PathBuf, lines: &
                     range: Range { start_line: gline0, start_col: s as u32, end_line: gline0, end_col: e as u32 },
                     severity: Severity::Error,
                     code: "unproved-goal".into(),
-                    message: format!("goal `{}` of `{fname}` is not proved:\n{}", goal.name, goal.text),
+                    message: match goals::summary(&goal.name) {
+                        Some(sum) => format!("{sum} (goal `{}` of `{fname}`):\n{}", goal.name, goal.text),
+                        None => format!("goal `{}` of `{fname}` is not proved:\n{}", goal.name, goal.text),
+                    },
                     function: function.clone(),
                     goal: Some(goal.clone()),
                     answer: msg.answer.clone(),

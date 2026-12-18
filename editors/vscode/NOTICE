@@ -1,0 +1,26 @@
+rattlekit
+Copyright 2026 rattlekit contributors
+
+This product is not affiliated with or endorsed by Anthropic PBC. "Rattle" and "AnTT" are
+Anthropic's projects (https://github.com/anthropics/rattle); rattlekit is independent tooling for
+them, released under the Apache License 2.0 (see LICENSE).
+
+It includes or adapts the following work by Anthropic PBC, under the Apache License 2.0:
+
+- editors/textmate/antt.tmLanguage.json (and its copy in editors/vscode/syntaxes/): the TextMate
+  grammar for AnTT, copied unchanged from antt/editors/antt.tmLanguage.json at Rattle commit
+  3237c1496.
+- crates/rattlekit-core/src/lexer.rs: the rules for where AnTT text inside a contract's braces
+  ends are a port of rattle/compiler/syntax/src/antt_text.rt.
+- tree-sitter-rattle (when present) reuses the AnTT tree-sitter grammar from antt/editors/tree-sitter
+  for the text inside contracts.
+- tests/fixtures/sorted_search follows the templates in Rattle's skills/rattle/SKILL.md.
+- Goal names, clause keywords and the lint rules' descriptions follow Rattle's documentation
+  (rattle/docs/GUIDE.md, REFERENCE.md, THREAT_MODEL.md and
+  rattle/compiler/proving/derivation/README.md).
+
+Rattle's own NOTICE (rattle/NOTICE) and AnTT's (antt/NOTICE.md) list the third-party work that
+those projects build on; rattlekit redistributes none of it beyond the files named above.
+
+Third-party libraries that the binaries and the VS Code extension link or bundle keep their own
+licenses: tower-lsp, tokio, serde, serde_json (MIT or Apache-2.0); vscode-languageclient (MIT).

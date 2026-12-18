@@ -1,0 +1,35 @@
+{
+  "Function with a contract": {
+    "prefix": "fnc",
+    "body": [
+      "#[total]",
+      "pub fn ${1:name}(${2:x: u8}) -> ${3:u8}",
+      "    requires { ${4:x < 255} }",
+      "    ensures { ${5:result ≡ x + 1} }",
+      "{",
+      "    ${0:x + 1}",
+      "}"
+    ],
+    "description": "A total function with requires and ensures"
+  },
+  "requires": {
+    "prefix": "requires",
+    "body": ["requires ${1:name} { ${0} }"],
+    "description": "A precondition (AnTT)"
+  },
+  "ensures": {
+    "prefix": "ensures",
+    "body": ["ensures ${1:name} { ${0:result ≡ } }"],
+    "description": "A postcondition (AnTT)"
+  },
+  "ghost import": {
+    "prefix": "ghost",
+    "body": ["ghost { from ${1:native.List} use ${0:get_elem?} };"],
+    "description": "Import AnTT names for clauses"
+  },
+  "prove!": {
+    "prefix": "prove",
+    "body": ["prove! { ${0} };"],
+    "description": "State a fact for later goals"
+  }
+}

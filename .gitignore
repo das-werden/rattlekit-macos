@@ -5,3 +5,5 @@ node_modules/
 /editors/vscode/server/
 /tree-sitter-rattle/build/
 /tree-sitter-rattle/*.so
+/editors/zed/target/
+/editors/vscode/syntaxes/

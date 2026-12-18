@@ -1,0 +1,11 @@
+{
+  "name": "rattle-vscode-e2e",
+  "private": true,
+  "description": "Opens VS Code with the packaged extension in a clean profile, proves a crate with a bug, and checks the squiggle and its hover. Also takes the README's screenshot.",
+  "scripts": {
+    "e2e": "node run.mjs"
+  },
+  "devDependencies": {
+    "playwright-core": "1.55.0"
+  }
+}

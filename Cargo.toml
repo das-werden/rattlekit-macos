@@ -17,3 +17,4 @@ tower-lsp = "0.20"
 
 [profile.release]
 lto = "thin"
+strip = true

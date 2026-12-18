@@ -1,0 +1,13 @@
+**
+!package.json
+!README.md
+!CHANGELOG.md
+!LICENSE
+!NOTICE
+!images/**
+!syntaxes/**
+!snippets/**
+!language-configuration.json
+!antt-language-configuration.json
+!out/extension.js
+!server/rattle-ls

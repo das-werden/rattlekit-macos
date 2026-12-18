@@ -1,0 +1,15 @@
+# Changelog
+
+## 0.1.0 (2026-12-18)
+
+First release, the day after Rattle's research preview.
+
+- Syntax highlighting for `.rt`, with AnTT inside `requires`, `ensures`, `always`, `total_if`,
+  `panics_only_if`, `canceled`, `spec`, ghost blocks and `prove!`; and for `.antt` files.
+- rattle-ls, bundled for x86-64 Linux:
+  - proof goals that the tactic doesn't prove, as errors on the code that made them, with the goal's
+    statement, on save (`bazel run //pkg:name.dev`, about 2 s for a small crate);
+  - syntax and type errors as you type (`rattle build --unproved` on a copy);
+  - a function's contract on hover, also for the standard library;
+  - outline, go to definition, and a code lens per function: proved or how many goals are open.
+- `antt lsp` for `.antt` files when `antt` is found.

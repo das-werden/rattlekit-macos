@@ -1,0 +1,6 @@
+name = "AnTT"
+grammar = "rust"
+path_suffixes = ["antt"]
+line_comments = ["-- "]
+block_comment = ["{- ", " -}"]
+tab_size = 2

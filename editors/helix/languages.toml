@@ -1,0 +1,31 @@
+# rattlekit for Helix: append this to ~/.config/helix/languages.toml.
+
+[language-server.rattle-ls]
+command = "rattle-ls"
+config = { proofMode = "dev", proofOnSave = true, checkOnChange = true }
+
+[language-server.antt-lsp]
+command = "antt"
+args = ["lsp"]
+
+[[language]]
+name = "rattle"
+scope = "source.rattle"
+file-types = ["rt"]
+roots = ["MODULE.bazel", "WORKSPACE"]
+comment-token = "//"
+block-comment-tokens = { start = "/*", end = "*/" }
+indent = { tab-width = 4, unit = "    " }
+language-servers = ["rattle-ls"]
+# Until tree-sitter-rattle is built (`hx --grammar fetch && hx --grammar build` after adding the
+# [[grammar]] below), Rust's grammar colors .rt files.
+grammar = "rust"
+
+[[language]]
+name = "antt"
+scope = "source.antt"
+file-types = ["antt"]
+comment-token = "--"
+block-comment-tokens = { start = "{-", end = "-}" }
+indent = { tab-width = 2, unit = "  " }
+language-servers = ["antt-lsp"]

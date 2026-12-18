@@ -1,0 +1,20 @@
+id = "rattle"
+name = "Rattle (unofficial)"
+version = "0.1.0"
+schema_version = 1
+authors = ["rattlekit contributors"]
+description = "Unofficial support for Anthropic's Rattle: proof goals from the compiler as diagnostics, contracts on hover."
+repository = "https://github.com/ohernandezdev/rattlekit"
+
+[language_servers.rattle-ls]
+name = "rattle-ls"
+languages = ["Rattle"]
+
+[language_servers.antt-lsp]
+name = "antt lsp"
+languages = ["AnTT"]
+
+# Until tree-sitter-rattle is published, Rust's grammar colors .rt files.
+[grammars.rust]
+repository = "https://github.com/tree-sitter/tree-sitter-rust"
+rev = "18b0515fca567f5a10aee9978c6d2640e878671a"

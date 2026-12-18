@@ -345,7 +345,7 @@ fn proof_goals_on_save() {
     let goal = diags.iter().find(|d| d["code"] == "unproved-goal").unwrap();
     assert_eq!(range(goal), (19, 12, 19, 28), "{goal:#?}");
     let msg = goal["message"].as_str().unwrap();
-    assert!(msg.starts_with("goal `returns-then-x-key-clause-hit` of `search` is not proved:\n"), "{msg}");
+    assert!(msg.starts_with("`ensures hit` is not proved at this return (goal `returns-then-x-key-clause-hit` of `search`):\n"), "{msg}");
     assert!(msg.contains("⟦(i : ℕ) → result ≡ Some i → get_elem? items.now i ≡ Some key⟧"), "{msg}");
     assert_eq!(goal["severity"], 1);
     assert_eq!(goal["relatedInformation"][0]["location"]["range"]["start"], json!({"line": 8, "character": 7}));
