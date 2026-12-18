@@ -188,6 +188,21 @@ fn symbol_kind(item: &Item, in_impl: bool) -> Option<SymbolKind> {
     })
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn receiver_types() {
+        let text = "fn grow(v: &mut Vec<u8>, s: &'a str) {\n    v.push(1);\n    let q: std::collections::VecDeque<u8> = x;\n    q.push_back(2);\n}";
+        let at = |needle: &str| text.find(needle).unwrap() + needle.find('.').unwrap() + 1;
+        assert_eq!(receiver_type(text, at("v.push")).as_deref(), Some("Vec"));
+        assert_eq!(receiver_type(text, at("q.push_back")).as_deref(), Some("VecDeque"));
+        assert_eq!(impl_target("impl Vec<T, A>").as_deref(), Some("Vec"));
+        assert_eq!(impl_target("impl ExactSizeIterator for Box<I, A>").as_deref(), Some("Box"));
+    }
+}
+
 #[allow(deprecated)]
 fn symbols(items: &[Item], text: &str, idx: &LineIndex, in_impl: bool) -> Vec<DocumentSymbol> {
     let mut out = Vec::new();
@@ -648,16 +663,33 @@ impl LanguageServer for Backend {
                 from_library = true;
             }
         }
-        if is_method {
-            found.sort_by_key(|(_, _, parent)| parent.is_none());
-        }
-        // Prefer the item whose name is under the cursor.
-        found.sort_by_key(|(p, item, _)| !(p == &path && item.name_span.start <= offset && offset <= item.name_span.end));
+        // Rank: the item under the cursor; for a method, one on the receiver's declared type; then
+        // methods over free functions, plain `pub` items, and items with a contract.
+        let receiver = if is_method { receiver_type(&text, ws) } else { None };
+        let type_matches = |parent: &Option<String>| match (&receiver, parent) {
+            (Some(t), Some(p)) => impl_target(p).is_some_and(|target| target == *t),
+            _ => false,
+        };
+        found.sort_by_key(|(p, item, parent)| {
+            (
+                !(p == &path && item.name_span.start <= offset && offset <= item.name_span.end),
+                !type_matches(parent),
+                is_method && parent.is_none(),
+                !item.signature.starts_with("pub ") || item.signature.starts_with("pub("),
+                !item.has_contract(),
+            )
+        });
         if found.is_empty() {
             return Ok(None);
         }
         let total = found.len();
-        let shown = if from_library { 3 } else { 2 };
+        let shown = if found.first().is_some_and(|(_, _, parent)| type_matches(parent)) {
+            1
+        } else if from_library {
+            3
+        } else {
+            2
+        };
         let mut parts = Vec::new();
         for (p, item, parent) in found.iter().take(shown) {
             let status = if !from_library && item.kind == ItemKind::Fn { Self::fn_status(&st, &label, &item.name) } else { None };
@@ -759,6 +791,35 @@ impl LanguageServer for Backend {
         }
         Ok(None)
     }
+}
+
+/// The type that a method call's receiver is declared with, as `Vec` for `v` in
+/// `fn f(v: &mut Vec<u8>)` or `let v: Vec<u8> = ..`: the last path segment, without references or
+/// generics. `dot` is the offset of the method's name, just after the `.`.
+fn receiver_type(text: &str, dot: usize) -> Option<String> {
+    let before = text[..dot].strip_suffix('.')?;
+    let name: String = before.chars().rev().take_while(|c| c.is_alphanumeric() || *c == '_').collect::<Vec<_>>().into_iter().rev().collect();
+    if name.is_empty() || name == "self" {
+        return None;
+    }
+    // The nearest declaration before the call: `name: TYPE` in a signature or a `let`.
+    let decl = format!("{name}:");
+    let at = before.rmatch_indices(&decl).find(|(i, _)| *i == 0 || !before[..*i].ends_with(|c: char| c.is_alphanumeric() || c == '_'))?.0;
+    let ty = before[at + decl.len()..].trim_start();
+    let ty = ty.trim_start_matches('&').trim_start();
+    let ty = ty.strip_prefix("mut ").unwrap_or(ty).trim_start();
+    let ty = if ty.starts_with('\'') { ty.split_once(' ').map(|x| x.1).unwrap_or(ty).trim_start() } else { ty };
+    let path: String = ty.chars().take_while(|c| c.is_alphanumeric() || *c == '_' || *c == ':').collect();
+    let last = path.rsplit("::").next()?.to_string();
+    if last.is_empty() { None } else { Some(last) }
+}
+
+/// The type an impl is for: `Vec` in `impl Vec<T, A>` or `impl<T> Clone for Vec<T>`.
+fn impl_target(parent: &str) -> Option<String> {
+    let head = parent.strip_prefix("impl ")?;
+    let target = head.rsplit(" for ").next()?.trim();
+    let target = target.trim_start_matches('&').trim_start_matches("mut ");
+    Some(target.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect())
 }
 
 fn st_doc(docs: &HashMap<PathBuf, String>, p: &Path) -> Option<String> {

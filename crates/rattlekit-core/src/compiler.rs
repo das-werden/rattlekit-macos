@@ -38,6 +38,8 @@ pub struct Goal {
     pub line: u32,
     /// The statement to prove.
     pub text: String,
+    /// What the tactic said about it (its `-- ` lines), such as values that break the goal.
+    pub notes: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -116,7 +118,7 @@ fn parse_goal(line: &str) -> Option<Goal> {
     let rest = line.trim_start().strip_prefix("goal ")?;
     let (name, rest) = rest.split_once(", line ")?;
     let (num, text) = rest.split_once(" : ").unwrap_or((rest.trim(), ""));
-    Some(Goal { name: name.trim().to_string(), line: num.trim().parse().ok()?, text: text.trim().to_string() })
+    Some(Goal { name: name.trim().to_string(), line: num.trim().parse().ok()?, text: text.trim().to_string(), notes: Vec::new() })
 }
 
 pub fn parse(output: &str) -> Report {
@@ -163,6 +165,8 @@ pub fn parse(output: &str) -> Report {
         i += 1;
         let mut saw_location = false;
         let mut in_answer = false;
+        // Whether the line before was a goal or ran on from one, so that an indented line continues it.
+        let mut after_goal = false;
         let mut answer = String::new();
         while i < lines.len() {
             let l = &lines[i];
@@ -201,30 +205,43 @@ pub fn parse(output: &str) -> Report {
                 if let Some(goal) = parse_goal(trimmed) {
                     msg.goals.push(goal);
                     in_answer = false;
+                    after_goal = true;
                     i += 1;
                     continue;
                 }
             }
             if trimmed.starts_with("if a goal is false") {
+                after_goal = false;
                 i += 1;
                 continue;
             }
-            if trimmed.starts_with("otherwise answer each goal") {
+            // "otherwise answer each goal in proofs/, like this:", or "or answer .." after the hint
+            // about the default tactic.
+            if trimmed.starts_with("otherwise answer each goal") || trimmed.starts_with("or answer each goal") {
                 in_answer = true;
+                after_goal = false;
                 i += 1;
                 continue;
             }
             if in_answer {
                 answer.push_str(l.strip_prefix("      ").unwrap_or(trimmed));
                 answer.push('\n');
-            } else if !msg.goals.is_empty() && !trimmed.is_empty() && l.starts_with("      ") {
-                // A goal's text that runs onto further lines.
+            } else if after_goal && !trimmed.is_empty() && l.starts_with("      ") {
+                // A goal's text that runs onto further lines, or the tactic's notes on it.
                 let last = msg.goals.last_mut().unwrap();
-                last.text.push(' ');
-                last.text.push_str(trimmed);
+                if let Some(note) = trimmed.strip_prefix("--") {
+                    last.notes.push(note.trim().to_string());
+                } else if let Some(prev) = last.notes.last_mut() {
+                    prev.push(' ');
+                    prev.push_str(trimmed);
+                } else {
+                    last.text.push(' ');
+                    last.text.push_str(trimmed);
+                }
             } else if msg.function.is_some() && msg.goals.is_empty() && !trimmed.is_empty() {
                 msg.facts.push(trimmed.to_string());
             } else if !trimmed.is_empty() {
+                after_goal = false;
                 msg.notes.push(trimmed.to_string());
             }
             i += 1;
@@ -274,7 +291,7 @@ found 1 error
         assert_eq!(m.file.as_deref(), Some("tests/programs/p/src/main.rt"));
         assert_eq!((m.line, m.column, m.width), (9, 1, 1));
         assert_eq!(m.goals.len(), 2);
-        assert_eq!(m.goals[0], Goal { name: "in_bounds-items".into(), line: 18, text: "mid.result < (length args.items.now)".into() });
+        assert_eq!(m.goals[0], Goal { name: "in_bounds-items".into(), line: 18, text: "mid.result < (length args.items.now)".into(), notes: vec![] });
         assert_eq!(m.goals[1].line, 16);
         assert_eq!(m.facts.len(), 3);
         assert!(m.answer.as_deref().unwrap().ends_with("search-in_bounds-items known = grind_qf"));
@@ -301,6 +318,36 @@ found 2 errors
         assert_eq!((r.messages[0].line, r.messages[0].column, r.messages[0].width), (18, 23, 10));
         assert_eq!(r.messages[1].file.as_deref(), Some("/tmp/x/src/main.rt"));
         assert_eq!(r.messages[1].width, 3);
+    }
+
+    #[test]
+    fn reads_goals_with_no_proofs_folder() {
+        let out = "error: `deposit` has goals that proofs/ doesn't answer
+ --> tests/programs/l/src/main.rt:9:1
+  |
+9 | pub fn deposit(balance: u32, amount: u32) -> u32
+  | ^
+    goal overflow_add-result, line 12 : (args.balance + args.amount) < (2 ^ 32)
+      -- change the statement, or bring in a hypothesis that rules out the values shown
+      -- at `known.args.balance` = `4294967295`, `known.args.amount` = `1`
+    goal returns, line 12 : ⟦result ≡ balance + amount⟧ where balance = args.balance
+    to have the default tactic try every goal, put this line in proofs/Lib.antt:
+      pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+    or answer each goal in proofs/, like this:
+      from RattleGenerated.Prelude use ThisTarget
+      deposit-overflow_add-result known = grind_qf
+
+found 1 error
+";
+        let r = parse(out);
+        let m = &r.messages[0];
+        assert_eq!(m.function.as_deref(), Some("deposit"));
+        assert_eq!(m.goals.len(), 2);
+        assert_eq!(m.goals[0].text, "(args.balance + args.amount) < (2 ^ 32)");
+        assert_eq!(m.goals[0].notes[1], "at `known.args.balance` = `4294967295`, `known.args.amount` = `1`");
+        assert_eq!(m.goals[1].text, "⟦result ≡ balance + amount⟧ where balance = args.balance");
+        assert!(m.notes.iter().any(|n| n.contains("default_tactic")));
+        assert!(m.answer.as_deref().unwrap().ends_with("grind_qf"));
     }
 
     #[test]

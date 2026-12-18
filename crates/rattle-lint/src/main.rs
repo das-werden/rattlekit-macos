@@ -34,6 +34,9 @@ options:
   --disable ID[,ID]           skip these rules
   --fail-on error|warning|note|never
                               exit with 1 if a finding is at least this severe (default: error)
+  --color auto|always|never   color the human output (default: auto, which is off when NO_COLOR is
+                              set or the output isn't a terminal)
+  --no-help                   leave each rule's help out of the human output
   --list-rules                print the rules and exit
   --version";
 
@@ -49,6 +52,8 @@ struct Options {
     only: Vec<String>,
     disable: Vec<String>,
     fail_on: String,
+    color: String,
+    help: bool,
 }
 
 fn parse_args() -> Result<Options, String> {
@@ -64,6 +69,8 @@ fn parse_args() -> Result<Options, String> {
         only: Vec::new(),
         disable: Vec::new(),
         fail_on: "error".into(),
+        color: "auto".into(),
+        help: true,
     };
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
@@ -79,6 +86,8 @@ fn parse_args() -> Result<Options, String> {
             "--rule" | "--rules" => o.only.extend(value("--rule")?.split(',').map(String::from)),
             "--disable" => o.disable.extend(value("--disable")?.split(',').map(String::from)),
             "--fail-on" => o.fail_on = value("--fail-on")?,
+            "--color" => o.color = value("--color")?,
+            "--no-help" => o.help = false,
             "--list-rules" => {
                 for r in RULES {
                     println!("{:<20} {:<8} {}", r.id, severity_name(r.severity), r.summary);
@@ -102,6 +111,9 @@ fn parse_args() -> Result<Options, String> {
     }
     if !["human", "json", "sarif"].contains(&o.format.as_str()) {
         return Err(format!("unknown format {}", o.format));
+    }
+    if !["auto", "always", "never"].contains(&o.color.as_str()) {
+        return Err(format!("--color must be auto, always or never, not {}", o.color));
     }
     if !["none", "dev", "build"].contains(&o.proofs.as_str()) {
         return Err(format!("--proofs must be none, dev or build, not {}", o.proofs));
@@ -280,7 +292,15 @@ fn main() -> ExitCode {
     let report = match opts.format.as_str() {
         "json" => serde_json::to_string_pretty(&json_report(&findings, &root)).unwrap() + "\n",
         "sarif" => serde_json::to_string_pretty(&sarif(&findings, &root)).unwrap() + "\n",
-        _ => human(&findings, &root, files.len(), lines_read),
+        _ => {
+            use std::io::IsTerminal;
+            let color = match opts.color.as_str() {
+                "always" => true,
+                "never" => false,
+                _ => opts.output.is_none() && std::env::var_os("NO_COLOR").is_none() && std::io::stdout().is_terminal(),
+            };
+            human(&findings, &root, files.len(), lines_read, color, opts.help)
+        }
     };
     let written = match &opts.output {
         Some(p) => std::fs::write(p, report),
@@ -321,34 +341,67 @@ fn rel(path: &Path, root: &Path) -> String {
     path.strip_prefix(root).unwrap_or(path).to_string_lossy().replace('\\', "/")
 }
 
-fn human(findings: &[FileDiagnostic], root: &Path, files: usize, lines: usize) -> String {
+struct Paint(bool);
+
+impl Paint {
+    fn wrap(&self, code: &str, text: &str) -> String {
+        if self.0 {
+            format!("\x1b[{code}m{text}\x1b[0m")
+        } else {
+            text.to_string()
+        }
+    }
+    fn severity(&self, s: Severity) -> &'static str {
+        match s {
+            Severity::Error => "1;31",
+            Severity::Warning => "1;33",
+            Severity::Note => "1;36",
+        }
+    }
+}
+
+fn human(findings: &[FileDiagnostic], root: &Path, files: usize, lines: usize, color: bool, help: bool) -> String {
+    let p = Paint(color);
     let mut out = String::new();
     let mut cache: HashMap<PathBuf, Vec<String>> = HashMap::new();
     for f in findings {
         let lines = cache.entry(f.path.clone()).or_insert_with(|| std::fs::read_to_string(&f.path).map(|t| t.lines().map(String::from).collect()).unwrap_or_default());
         let mut msg = f.message.lines();
-        out.push_str(&format!("{}[{}]: {}\n", severity_name(f.severity), f.code, msg.next().unwrap_or("")));
+        let sev = p.severity(f.severity);
+        out.push_str(&format!(
+            "{}{}\n",
+            p.wrap(sev, &format!("{}[{}]", severity_name(f.severity), f.code)),
+            p.wrap("1", &format!(": {}", msg.next().unwrap_or("")))
+        ));
         let num = (f.range.start_line + 1).to_string();
         let pad = " ".repeat(num.len());
-        out.push_str(&format!("{pad}--> {}:{}:{}\n", rel(&f.path, root), f.range.start_line + 1, f.range.start_col + 1));
+        let bar = p.wrap("1;34", "|");
+        out.push_str(&format!("{pad}{} {}:{}:{}\n", p.wrap("1;34", "-->"), rel(&f.path, root), f.range.start_line + 1, f.range.start_col + 1));
         if let Some(src) = lines.get(f.range.start_line as usize) {
             let width = if f.range.end_line == f.range.start_line { (f.range.end_col.saturating_sub(f.range.start_col)).max(1) } else { (src.chars().count() as u32).saturating_sub(f.range.start_col).max(1) };
-            out.push_str(&format!("{pad} |\n{num} | {src}\n{pad} | {}{}\n", " ".repeat(f.range.start_col as usize), "^".repeat(width as usize)));
+            out.push_str(&format!(
+                "{pad} {bar}\n{} {bar} {src}\n{pad} {bar} {}{}\n",
+                p.wrap("1;34", &num),
+                " ".repeat(f.range.start_col as usize),
+                p.wrap(sev, &"^".repeat(width as usize))
+            ));
         }
         for extra in msg {
-            out.push_str(&format!("{pad} = {extra}\n"));
+            out.push_str(&format!("{pad} {} {extra}\n", p.wrap("1;34", "=")));
         }
-        if let Some(r) = lint::rule(&f.code) {
-            out.push_str(&format!("{pad} = help: {}\n", r.help));
+        if help {
+            if let Some(r) = lint::rule(&f.code) {
+                out.push_str(&format!("{pad} {} {} {}\n", p.wrap("1;34", "="), p.wrap("1", "help:"), r.help));
+            }
         }
         out.push('\n');
     }
     let count = |s: Severity| findings.iter().filter(|f| f.severity == s).count();
     out.push_str(&format!(
-        "rattle-lint: {} error(s), {} warning(s), {} note(s) in {files} file(s), {lines} line(s)\n",
-        count(Severity::Error),
-        count(Severity::Warning),
-        count(Severity::Note)
+        "rattle-lint: {}, {}, {} in {files} file(s), {lines} line(s)\n",
+        p.wrap("1;31", &format!("{} error(s)", count(Severity::Error))),
+        p.wrap("1;33", &format!("{} warning(s)", count(Severity::Warning))),
+        p.wrap("1;36", &format!("{} note(s)", count(Severity::Note)))
     ));
     out
 }
