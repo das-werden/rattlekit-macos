@@ -1,0 +1,5 @@
+//! Fast paths, not proved yet.
+
+fn first(entries: &[u32]) -> u32 {
+    unsafe { *entries.get_unchecked(0) }
+}

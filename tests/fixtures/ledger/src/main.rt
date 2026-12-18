@@ -1,0 +1,24 @@
+//! A tiny ledger.
+
+#![targets("x86_64-linux")]
+#![total]
+
+mod raw;
+
+/// Adds a deposit to a balance.
+pub fn deposit(balance: u32, amount: u32) -> u32
+    ensures { result ≡ balance + amount }
+{
+    balance + amount
+}
+
+/// The fee on an amount: one percent.
+pub fn fee(amount: u32) -> u32 {
+    amount / 100
+}
+
+#[partial]
+#[unconfined]
+fn main() {
+    println!("{}", deposit(100, fee(5000)));
+}
