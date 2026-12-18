@@ -74,7 +74,7 @@ cd editors/vscode && npm ci
 cargo build --release --target x86_64-unknown-linux-musl -p rattle-ls
 mkdir -p server && cp ../../target/x86_64-unknown-linux-musl/release/rattle-ls server/
 npx vsce package --target linux-x64
-code --install-extension rattle-language-support-linux-x64-0.1.2.vsix
+code --install-extension rattle-language-support-linux-x64-0.1.3.vsix
 ```
 
 Settings are under `rattle.*`: `proofMode` (`dev` or `build`), `proofOnSave`, `checkOnChange`,

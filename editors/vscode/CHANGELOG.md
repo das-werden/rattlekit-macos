@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.3 (2026-12-19)
+
+- Fixes hover, go to definition and type checking as you type on Rattle's standard library for
+  a crate in its own Bazel module that gets Rattle from `local_path_override(module_name =
+  "rattle", path = ...)`, as in Rattle's `tests/outside`. 0.1.2 misread the override and found
+  no library, so these stopped working without an error. Absolute and relative paths both work;
+  a relative one is resolved against the folder of `MODULE.bazel`.
+
 ## 0.1.2 (2026-12-18)
 
 - Hover on a method call shows the method of the receiver's declared type first: `v.push(x)`
