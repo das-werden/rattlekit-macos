@@ -28,6 +28,9 @@ const media = path.join(repo, "docs/media");
 const scale = Number(process.env.SCALE || 1);
 const [winW, winH] = (process.env.WINDOW || "1600x1000").split("x").map(Number);
 
+const x11Env = { ...process.env };
+delete x11Env.WAYLAND_DISPLAY;
+
 function log(...a) {
   console.log("[e2e]", ...a);
 }
@@ -108,6 +111,7 @@ try {
       "--user-data-dir", userData,
       "--extensions-dir", extensions,
       "--disable-gpu",
+      "--ozone-platform=x11",
       "--disable-workspace-trust",
       "--skip-welcome",
       "--skip-release-notes",
@@ -116,7 +120,7 @@ try {
       pkg,
       main,
     ],
-    env: { ...process.env, VSCODE_SKIP_PRELAUNCH: "1" },
+    env: { ...x11Env, VSCODE_SKIP_PRELAUNCH: "1" },
     timeout: 120_000,
   });
   const win = await app.firstWindow();

@@ -157,6 +157,12 @@ impl Item {
 
     /// The signature and its clauses, as a reader would want them in a hover.
     pub fn contract_text(&self) -> String {
+        self.contract_text_folded(usize::MAX)
+    }
+
+    /// The same, with each `spec` clause longer than `max` characters shown as `spec { … }`.
+    /// A `spec` limits what a call may do; it can run to many lines of AnTT, which crowd a hover.
+    pub fn contract_text_folded(&self, max: usize) -> String {
         let mut out = String::new();
         for attr in &self.attrs {
             if attr.name != "doc" && attr.name != "inline" {
@@ -167,7 +173,11 @@ impl Item {
         out.push_str(&self.signature);
         for clause in &self.clauses {
             out.push_str("\n    ");
-            out.push_str(&clause.display().replace('\n', "\n    "));
+            if clause.keyword == "spec" && clause.body.trim().chars().count() > max {
+                out.push_str("spec { … }");
+            } else {
+                out.push_str(&clause.display().replace('\n', "\n    "));
+            }
         }
         out
     }
@@ -985,6 +995,16 @@ extern "C" {
         assert_eq!(abs.abi.as_deref(), Some("C"));
         assert!(abs.body.is_none());
         assert_eq!(abs.clauses.len(), 1);
+    }
+
+    #[test]
+    fn folds_long_specs() {
+        let src = "pub fn push(&mut self, value: T)\n    ensures { self.new ≡ self.old ++ [ value ] }\n    spec {\n        λ run. limited_to (λ this-call _ _. a b c d e f g h) this-clauses run\n    }\n{}";
+        let f = &parse(src).items[0];
+        assert!(f.contract_text().contains("limited_to"));
+        let folded = f.contract_text_folded(40);
+        assert!(folded.ends_with("spec { … }"), "{folded}");
+        assert!(folded.contains("ensures { self.new ≡ self.old ++ [ value ] }"));
     }
 
     #[test]

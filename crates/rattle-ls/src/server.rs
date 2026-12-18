@@ -237,7 +237,7 @@ fn symbols(items: &[Item], text: &str, idx: &LineIndex, in_impl: bool) -> Vec<Do
 fn hover_markdown(item: &Item, parent: Option<&str>, path: &Path, status: Option<String>) -> String {
     let mut md = String::new();
     md.push_str("```rattle\n");
-    md.push_str(&item.contract_text());
+    md.push_str(&item.contract_text_folded(160));
     md.push_str("\n```\n");
     let mut meta = Vec::new();
     if let Some(p) = parent {
