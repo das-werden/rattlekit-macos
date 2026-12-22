@@ -1,7 +1,7 @@
 {
   "name": "rattle-language-support",
   "displayName": "Rattle Language Support (unofficial)",
-  "description": "Unofficial editor support for Anthropic's Rattle language: open proof goals in a panel and as squiggles, completions with contracts, hover, Unicode input and lint. Editing works on Linux, macOS and Windows.",
+  "description": "Unofficial editor support for Anthropic's Rattle language: open proof goals in a panel and as squiggles, completions with contracts, hover, Unicode input and lint. Editing works on Linux and Windows; proofs need x86-64 Linux.",
   "version": "0.2.0",
   "publisher": "ohernandezdev",
   "license": "Apache-2.0",
