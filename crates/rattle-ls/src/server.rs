@@ -10,7 +10,7 @@ use rattlekit_core::names::{self, impl_target};
 use rattlekit_core::outline::{Item, ItemKind};
 use rattlekit_core::project::{self, Crate, FastCheck, ProofMode};
 use rattlekit_core::{signature, stdlib};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use tower_lsp::jsonrpc::Result;
 use tower_lsp::lsp_types::notification::Notification;
@@ -23,6 +23,11 @@ use crate::index::Index;
 use crate::proofs::{GoalsNotification, GoalsParams, Results, Run, Source};
 use crate::text::{char_to_utf16, word_at, LineIndex};
 
+/// VS Code sends a path that isn't set as `""`, and sends every setting again right after the start.
+fn path_or_none<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<Option<String>, D::Error> {
+    Ok(Option::<String>::deserialize(d)?.filter(|s| !s.trim().is_empty()))
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Config {
@@ -34,6 +39,7 @@ pub struct Config {
     /// Run `rattle build --unproved` on a copy as you type.
     pub check_on_change: bool,
     /// The `rattle` compiler, for the check as you type. Found under the Rattle module by default.
+    #[serde(deserialize_with = "path_or_none")]
     pub compiler: Option<String>,
     /// Extra arguments for Bazel, like `--config=ci`.
     pub bazel_args: Vec<String>,
@@ -44,9 +50,8 @@ pub struct Config {
     /// Run rattle-lint's static rules on open files.
     pub lint: bool,
     /// Rattle's formatter, `rattle_format`. Found, or built, in the Rattle checkout by default.
+    #[serde(deserialize_with = "path_or_none")]
     pub formatter: Option<String>,
-    /// The client has VS Code's command that opens signature help, for completions of calls.
-    pub parameter_hints_command: bool,
 }
 
 impl Default for Config {
@@ -63,7 +68,6 @@ impl Default for Config {
             code_lens: true,
             lint: true,
             formatter: None,
-            parameter_hints_command: false,
         }
     }
 }
@@ -109,7 +113,7 @@ struct State {
     config: Config,
     crates: HashMap<String, CrateState>,
     index: Index,
-    snippets: bool,
+    client: complete::Client,
     /// The kinds of trouble that a message has told the user of: each is told once.
     told: HashSet<&'static str>,
     /// rattle-lint's findings per open file, with the label of its crate.
@@ -324,12 +328,27 @@ impl Backend {
     }
 
     /// `rattle/prove` with `{ "uri": "..", "function": ".." }`: run the proof check now, of the whole
-    /// crate or, with a `function` (its `compilerName` in `rattle/goals`), of that one.
+    /// crate or, with a `function` (its `compilerName` in `rattle/goals`) or a `position` in one, of
+    /// that function.
     pub async fn prove_request(&self, params: Value) -> Result<Value> {
         let uri = params.get("uri").and_then(|u| u.as_str()).and_then(|u| Url::parse(u).ok());
-        let function = params.get("function").and_then(|f| f.as_str()).map(|f| f.to_string());
+        let mut function = params.get("function").and_then(|f| f.as_str()).map(|f| f.to_string());
         let Some(path) = uri.as_ref().and_then(path_of) else { return Ok(Value::Bool(false)) };
+        if let Some(position) = params.get("position").and_then(|p| serde_json::from_value::<Position>(p.clone()).ok()) {
+            function = function.or_else(|| self.function_at(&path, position));
+        }
         Ok(Value::Bool(self.prove(&path, function, true).await))
+    }
+
+    /// The compiler's name of the function around a position.
+    fn function_at(&self, path: &Path, position: Position) -> Option<String> {
+        let krate = Crate::locate(path)?;
+        let mut st = self.state.lock().unwrap();
+        let open = st.docs.get(path).cloned();
+        let parsed = st.index.load(path, open.as_deref())?;
+        let offset = LineIndex::new(&parsed.text).offset(&parsed.text, position);
+        let named = names::functions(&parsed.outline, &names::module_of(&krate.root_file, path));
+        names::function_at(&named, offset).map(|f| f.compiler.clone())
     }
 
     fn config(&self) -> Config {
@@ -796,6 +815,8 @@ impl LanguageServer for Backend {
     async fn initialize(&self, params: InitializeParams) -> Result<InitializeResult> {
         if let Some(opts) = params.initialization_options {
             let opts = opts.get("rattle").cloned().unwrap_or(opts);
+            // Not a setting: VS Code's extension says that it has the command for this.
+            self.state.lock().unwrap().client.parameter_hints = opts.get("parameterHintsCommand").and_then(|v| v.as_bool()).unwrap_or(false);
             if let Ok(c) = serde_json::from_value::<Config>(opts) {
                 self.state.lock().unwrap().config = c;
             }
@@ -807,7 +828,7 @@ impl LanguageServer for Backend {
             .and_then(|c| c.completion_item)
             .and_then(|i| i.snippet_support)
             .unwrap_or(false);
-        self.state.lock().unwrap().snippets = snippets;
+        self.state.lock().unwrap().client.snippets = snippets;
         Ok(InitializeResult {
             server_info: Some(ServerInfo { name: "rattle-ls".into(), version: Some(env!("CARGO_PKG_VERSION").into()) }),
             capabilities: ServerCapabilities {
@@ -853,8 +874,34 @@ impl LanguageServer for Backend {
 
     async fn did_change_configuration(&self, params: DidChangeConfigurationParams) {
         let value = params.settings.get("rattle").cloned().unwrap_or(params.settings);
-        if let Ok(c) = serde_json::from_value::<Config>(value) {
-            self.state.lock().unwrap().config = c;
+        let Ok(new) = serde_json::from_value::<Config>(value) else { return };
+        // What a setting turns off goes away at once, and what it turns on comes back.
+        let (open, labels, lens_changed) = {
+            let mut st = self.state.lock().unwrap();
+            let old = std::mem::replace(&mut st.config, new);
+            if !st.config.lint {
+                st.lint.clear();
+            }
+            if !st.config.check_on_change {
+                for cs in st.crates.values_mut() {
+                    cs.check_generation += 1;
+                    cs.check_diags.clear();
+                }
+            }
+            let again = st.config.lint != old.lint || st.config.check_on_change != old.check_on_change;
+            let open: Vec<PathBuf> = if again { st.docs.keys().cloned().collect() } else { Vec::new() };
+            let labels: Vec<String> = if again { st.crates.keys().cloned().collect() } else { Vec::new() };
+            (open, labels, st.config.code_lens != old.code_lens)
+        };
+        for label in labels {
+            self.publish(&label).await;
+        }
+        for path in open {
+            self.lint_file(&path).await;
+            self.schedule_check(&path);
+        }
+        if lens_changed {
+            let _ = self.client.code_lens_refresh().await;
         }
     }
 
@@ -1044,8 +1091,7 @@ impl LanguageServer for Backend {
         if let Some(k) = &krate {
             files.extend(Self::crate_files(&st, k).into_iter().filter(|(p, _)| *p != path));
         }
-        let client = complete::Client { snippets: st.snippets, parameter_hints: st.config.parameter_hints_command };
-        let req = complete::Request { path: &path, text: &text, offset, krate: krate.as_ref(), files: &files, client };
+        let req = complete::Request { path: &path, text: &text, offset, krate: krate.as_ref(), files: &files, client: st.client };
         Ok(Some(complete::complete(&mut st.index, &req)))
     }
 

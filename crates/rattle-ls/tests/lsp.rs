@@ -211,6 +211,13 @@ fn lint_rules_on_open_files() {
     assert_eq!(range(sp), (17, 23, 17, 26));
     assert_eq!(sp["severity"], 2);
 
+    // The setting `rattle.lint` turns them off at once, and on again.
+    let lint = |on: bool| json!({"settings": {"rattle": {"lint": on}}});
+    lsp.notify("workspace/didChangeConfiguration", lint(false));
+    assert!(lsp.diagnostics(&u, Duration::from_secs(30)).is_empty());
+    lsp.notify("workspace/didChangeConfiguration", lint(true));
+    assert_eq!(lsp.diagnostics(&u, Duration::from_secs(30)).len(), diags.len());
+
     // Fixing the operator clears that finding as you type.
     lsp.change(&u, 2, &text.replace("result ≡ n+1", "result ≡ n + 1"));
     let diags = lsp.diagnostics(&u, Duration::from_secs(30));
@@ -284,6 +291,15 @@ fn a_method_with_goals_is_not_proved() {
     assert_eq!(open.len(), 1);
     assert_eq!(range(open[0]).0, 17);
 
+    // By the cursor's place, for a command on the function that it is in.
+    lsp.drain();
+    lsp.request("rattle/prove", json!({"uri": u, "position": {"line": 25, "character": 4}}));
+    assert_eq!(goals_of(&mut lsp)["functions"].as_array().unwrap().len(), 4);
+    assert_eq!(lsp.proof_done()["params"]["goals"], 1);
+    lsp.wait_quiet();
+    let ran = |lsp: &Lsp| lsp.seen.iter().filter_map(|v| v["params"]["message"].as_str().map(|s| s.to_string())).filter(|m| m.contains("--only")).collect::<Vec<_>>();
+    assert!(ran(&lsp)[0].contains("--only deposit --no-callees"), "{:?}", ran(&lsp));
+
     // A name that the compiler doesn't have falls back to the whole crate.
     lsp.drain();
     lsp.request("rattle/prove", json!({"uri": u, "function": "no-such-function"}));
@@ -329,4 +345,24 @@ fn formats_with_rattles_formatter() {
     assert!(format(&mut lsp).is_null());
     lsp.wait_quiet();
     assert!(!lsp.seen.iter().any(|v| v["method"] == "window/showMessage"), "a syntax error is no popup");
+}
+
+/// VS Code sends all settings right after the start, and one that isn't set as an empty string. Up
+/// to 0.1.3 the server took `compiler: ""` as a path, so no type error ever showed as you typed.
+#[test]
+fn type_errors_with_vs_codes_settings() {
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(rattle) = rattle_src() else { return };
+    let pkg = Package::new(&rattle, "settings");
+    let main = pkg.main();
+    let u = uri(&main);
+    let text = std::fs::read_to_string(&main).unwrap().replace("let x = items[mid];", "let x: bool = items[mid];");
+    let mut lsp = Lsp::start();
+    lsp.init(&rattle);
+    lsp.notify("workspace/didChangeConfiguration", json!({"settings": {"rattle": {"server": {"path": ""}, "antt": {"path": ""}, "compiler": "", "formatter": "", "bazel": bazel(), "checkOnChange": true, "lint": true}}}));
+    lsp.open(&u, &text);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !lsp.diagnostics(&u, Duration::from_secs(30)).iter().any(|d| d["message"] == "expected `bool`, found `u32`") {
+        assert!(Instant::now() < deadline);
+    }
 }

@@ -79,7 +79,6 @@ const ATTRIBUTES: &[(&str, &str, &str)] = &[
     ("thread_local", "thread_local", "A static that each thread has its own of."),
     ("global_allocator", "global_allocator", "The program's allocator."),
     ("macro_export", "macro_export", "Lets other crates use the macro."),
-    ("never_zero", "never_zero", "No value of the type is zero, so its `Option` takes no more room."),
     ("rattlefmt::skip", "rattlefmt::skip", "The formatter leaves the item as it is."),
 ];
 
