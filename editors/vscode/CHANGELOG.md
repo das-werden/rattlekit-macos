@@ -31,6 +31,9 @@ Fixed:
   underlined, and the status bar counted it. Functions in a module that the rule lists in `unproved`,
   and crates with `proved = False`, were shown as proved too; now they say that they are not.
 - **Errors as you type never showed in VS Code** unless `rattle.compiler` was set.
+- Saving again while a proof ran could bring the server down, and left the old prover running in the
+  background, where it held up the next proof. Now the old one stops, all of it.
+- A server that can't start or keeps stopping gives one message, not one for each try.
 - A crate with `proves_on_build = False` was called proved in `build` mode, though such a build proves
   nothing. It is now checked with its `.dev` target.
 - Turning `rattle.lint` or `rattle.checkOnChange` off removes their problems at once.

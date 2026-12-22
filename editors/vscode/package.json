@@ -285,7 +285,7 @@
       },
       {
         "view": "rattle.goals",
-        "contents": "Proofs can't run in this window: point at Rattle in the status bar for the reason. Rattle proves code only on x86-64 Linux, so on another system open the folder through Remote SSH, WSL or a dev container.",
+        "contents": "Rattle proves code only on x86-64 Linux. Open this folder there, through Remote SSH, WSL or a dev container, and its open goals show here. Everything else works in this window.",
         "when": "rattle.cannotProve"
       }
     ],

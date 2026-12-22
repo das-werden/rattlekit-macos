@@ -11,7 +11,7 @@ const pkg = require("../package.json");
 const at = (line) => ({ uri: "file:///c/src/main.rt", range: { start: { line, character: 4 }, end: { line, character: 9 } } });
 const goal = {
   name: "overflow_add-result",
-  summary: "this `add` may overflow (its value goes to `result`)",
+  summary: "this addition may overflow (its value goes to `sum`)",
   statement: "(args.self.cents + args.amount) < (2 ^ 32)",
   notes: ["change the statement", "at `known.args.self.cents` = `4294967295`, `known.args.amount` = `1`"],
   location: at(17),
@@ -33,9 +33,9 @@ test("rows: goals by function, then what is proved", () => {
   const [open, proved] = rows([crate]);
   assert.deepEqual([open.label, open.description, open.expanded], ["Account::add", "1 goal", true]);
   const [g, facts] = open.children;
-  assert.deepEqual([g.label, g.description], ["this add may overflow (its value goes to result)", "line 18"]);
-  assert.deepEqual(g.children.map((c) => c.label), [goal.statement, "Fails at self.cents = 4294967295, amount = 1"]);
-  assert.deepEqual([facts.label, facts.description, facts.expanded], ["What it knows here", "1 fact", false]);
+  assert.deepEqual([g.label, g.description], ["This addition may overflow (its value goes to sum)", "line 18"]);
+  assert.deepEqual(g.children.map((c) => c.label), ["(self.cents + amount) < (2 ^ 32)", "Fails at self.cents = 4294967295, amount = 1"]);
+  assert.deepEqual([facts.label, facts.description, facts.expanded], ["Known facts", "1", false]);
   assert.deepEqual([proved.label, proved.description, proved.expanded, proved.children[0].label], ["Proved in a trial", "1", false, "fee"]);
 });
 
@@ -51,6 +51,12 @@ test("what the panel says of a crate", () => {
   assert.equal(summary({ ...crate, functions: [], state: "built" }), "built, not proved");
   assert.equal(summary({ ...crate, functions: [], state: "error" }), "the check failed: see the output");
   assert.equal(counterexample({ notes: ["nothing here"] }), undefined);
+  // The prover's own terms are no help to a reader.
+  assert.equal(counterexample({ notes: ["at `Prim.Native.Nat.◌-◌ known.args.a known.args.b` = `0`, `known.args.b` = `1`"] }), "b = 1");
+  const said = { ...goal, statement: "⟦result + b ≡ a⟧ where a = args.a, b = args.b, result = args.a - args.b" };
+  const [row] = rows([{ ...crate, functions: [{ ...crate.functions[0], goals: [said] }] }]);
+  assert.equal(row.children[0].children[0].label, "result + b ≡ a");
+  assert.equal(row.children[0].children[0].tooltip, said.statement);
 });
 
 test("tree items jump, carry the menu's context, and count in the badge", () => {

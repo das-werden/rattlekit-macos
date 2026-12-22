@@ -7,16 +7,34 @@
  * @typedef {{ label: string, name: string, state: string, mode: string, seconds: number, errors: number, functions: Fn[] }} Crate
  */
 
+/** A term as the code has it: `self.cents`, for the compiler's `known.args.self.cents`. */
+function plain(term) {
+  return term.replace(/\b(known\.)?args\./g, "").replace(/\bknown\./g, "");
+}
+
+/** A statement for a row: the claim of `⟦claim⟧ where x = .., ..`. The tooltip has it whole. */
+function claim(statement) {
+  const m = /^⟦(.*)⟧ where /.exec(statement);
+  return plain(m ? m[1] : statement);
+}
+
 /** The values that break a goal, from the tactic's notes: "balance = 4294967295, amount = 1". */
 function counterexample(goal) {
   const note = goal.notes.find((n) => /^at `/.test(n));
   if (!note) return undefined;
-  const values = [...note.matchAll(/`([^`]+)` = `([^`]+)`/g)].map(([, name, value]) => `${name.replace(/^known\./, "").replace(/^args\./, "")} = ${value}`);
+  const values = [...note.matchAll(/`([^`]+)` = `([^`]+)`/g)]
+    // Of what the code names, not of the prover's own terms.
+    .filter(([, name]) => /^(known\.)?[\w.-]+$/.test(name))
+    .map(([, name, value]) => `${plain(name)} = ${value}`);
   return values.length ? values.join(", ") : undefined;
 }
 
 function plural(n, word) {
   return `${n} ${word}${n === 1 ? "" : "s"}`;
+}
+
+function sentence(text) {
+  return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
 /** The tree as plain data: what each row says, and what it does. */
@@ -51,7 +69,7 @@ function functionRows(crate) {
     children: [
       ...f.goals.map((g) => goalRow(g)),
       ...(f.facts.length
-        ? [{ kind: "facts", label: "What it knows here", description: plural(f.facts.length, "fact"), expanded: false, children: f.facts.map((t) => ({ kind: "fact", label: t, tooltip: t, children: [] })) }]
+        ? [{ kind: "facts", label: "Known facts", description: String(f.facts.length), expanded: false, children: f.facts.map((t) => ({ kind: "fact", label: t, tooltip: t, children: [] })) }]
         : []),
     ],
   }));
@@ -72,13 +90,13 @@ function goalRow(g) {
   const breaks = counterexample(g);
   return {
     kind: "goal",
-    label: g.summary.replace(/`/g, ""),
+    label: sentence(g.summary.replace(/`/g, "")),
     description: `line ${g.location.range.start.line + 1}`,
     location: g.location,
     goal: g,
     expanded: true,
     children: [
-      { kind: "statement", label: g.statement, tooltip: g.statement, location: g.location, children: [] },
+      { kind: "statement", label: claim(g.statement), tooltip: g.statement, location: g.location, children: [] },
       ...(breaks ? [{ kind: "breaks", label: `Fails at ${breaks}`, tooltip: g.notes.join("\n"), location: g.location, children: [] }] : []),
     ],
   };

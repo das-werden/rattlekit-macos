@@ -2,7 +2,7 @@
 // `antt lsp` for .antt files.
 
 const vscode = require("vscode");
-const { LanguageClient, TransportKind, State, RevealOutputChannelOn } = require("vscode-languageclient/node");
+const { LanguageClient, TransportKind, State, RevealOutputChannelOn, ErrorAction, CloseAction } = require("vscode-languageclient/node");
 const { GoalsPanel } = require("./goals");
 const { onPath, bundledServer } = require("./find");
 
@@ -73,7 +73,6 @@ function showStatus(params) {
   status.tooltip = params.message;
   status.backgroundColor = params.state === "failed" ? new vscode.ThemeColor("statusBarItem.errorBackground") : undefined;
   status.show();
-  vscode.commands.executeCommand("setContext", "rattle.cannotProve", params.state === "unavailable");
 }
 
 async function tellOfServer(message) {
@@ -82,6 +81,39 @@ async function tellOfServer(message) {
   toldOfServer = true;
   const pick = await vscode.window.showWarningMessage(message, "Open settings");
   if (pick) vscode.commands.executeCommand("workbench.action.openSettings", "rattle.server.path");
+}
+
+/**
+ * A client whose own troubles go to the output only. The library shows a message for each stop,
+ * each restart and each failed start; this extension says one thing, once.
+ */
+class QuietClient extends LanguageClient {
+  error(message, data) {
+    super.error(message, data, false);
+  }
+  warn(message, data) {
+    super.warn(message, data, false);
+  }
+  info(message, data) {
+    super.info(message, data, false);
+  }
+}
+
+/** When a server that ran stops: starts it again, twice, then calls `giveUp`. */
+function onTrouble(giveUp) {
+  let ran = false;
+  let stops = 0;
+  return {
+    started: () => (ran = true),
+    error: () => ({ action: ErrorAction.Continue, handled: true }),
+    closed: () => {
+      stops += 1;
+      if (ran && stops <= 2) return { action: CloseAction.Restart, handled: true };
+      // If it never ran, `start` rejects, and its caller tells of it.
+      if (ran) giveUp();
+      return { action: CloseAction.DoNotRestart, handled: true };
+    },
+  };
 }
 
 async function saveDirty(uri) {
@@ -96,7 +128,13 @@ async function startRattle(context) {
     return;
   }
   const run = { command, transport: TransportKind.stdio };
-  rattleClient = new LanguageClient(
+  const trouble = onTrouble(() => {
+    rattleClient = undefined;
+    goals.status("idle");
+    status.hide();
+    tellOfServer("Rattle: rattle-ls keeps stopping, so it was left off. You get highlighting and snippets only. Rattle: Restart language server tries again.");
+  });
+  const client = (rattleClient = new QuietClient(
     "rattle",
     "Rattle",
     { run, debug: run },
@@ -109,8 +147,7 @@ async function startRattle(context) {
       initializationOptions: settings(),
       outputChannel: output,
       revealOutputChannelOn: RevealOutputChannelOn.Never,
-      connectionOptions: { maxRestartCount: 2 },
-      // A failed start is told once, below.
+      errorHandler: trouble,
       initializationFailedHandler: () => false,
       synchronize: { configurationSection: "rattle" },
       middleware: {
@@ -121,13 +158,14 @@ async function startRattle(context) {
         },
       },
     },
-  );
-  rattleClient.onNotification("rattle/status", showStatus);
-  rattleClient.onNotification("rattle/goals", (crate) => goals.take(crate));
-  rattleClient.onDidChangeState((e) => {
+  ));
+  client.onNotification("rattle/status", showStatus);
+  client.onNotification("rattle/goals", (crate) => goals.take(crate));
+  client.onDidChangeState((e) => {
     if (e.newState === State.Stopped) goals.status("idle");
   });
-  await rattleClient.start();
+  await client.start();
+  trouble.started();
   status.text = "$(circle-outline) Rattle";
   status.tooltip = "rattle-ls is running. Save a .rt file to check its proofs.";
   status.show();
@@ -139,7 +177,8 @@ async function startAntt() {
     output.appendLine("antt was not found; .antt files get highlighting and \\name input only. Set rattle.antt.path to use `antt lsp`.");
     return;
   }
-  anttClient = new LanguageClient(
+  const trouble = onTrouble(() => output.appendLine("antt lsp keeps stopping; .antt files get highlighting and \\name input only."));
+  anttClient = new QuietClient(
     "antt",
     "AnTT",
     { command, args: ["lsp"], transport: TransportKind.stdio },
@@ -147,10 +186,12 @@ async function startAntt() {
       documentSelector: [{ scheme: "file", language: "antt" }],
       outputChannel: output,
       revealOutputChannelOn: RevealOutputChannelOn.Never,
+      errorHandler: trouble,
       initializationFailedHandler: () => false,
     },
   );
   await anttClient.start();
+  trouble.started();
 }
 
 async function start(context) {
@@ -158,7 +199,8 @@ async function start(context) {
     await startRattle(context);
   } catch (e) {
     rattleClient = undefined;
-    tellOfServer(`Rattle: rattle-ls did not start (${e.message ?? e}). You get highlighting and snippets only.`);
+    output.appendLine(String(e));
+    tellOfServer("Rattle: rattle-ls did not start, so you get highlighting and snippets only. The output of Rattle says why.");
   }
   try {
     await startAntt();
@@ -185,12 +227,53 @@ async function prove(uri, more = {}) {
   await rattleClient.sendRequest("rattle/prove", { uri: target, ...more });
 }
 
+/**
+ * `\to` and then a space, typed faster than the list of signs opens: replaces it all the same.
+ * The server knows whether the text is AnTT, where `\to` means a sign, or a string of Rust.
+ */
+async function replaceSign(event) {
+  const change = event.contentChanges[0];
+  if (!rattleClient || event.contentChanges.length !== 1 || !/^[\s(),;]$/.test(change.text)) return;
+  if (!["rattle", "antt"].includes(event.document.languageId) || event.reason !== undefined) return;
+  const editor = vscode.window.activeTextEditor;
+  if (editor?.document !== event.document || editor.selections.length !== 1) return;
+  const end = change.range.start;
+  const typed = event.document.lineAt(end.line).text.slice(0, end.character);
+  if (!/\\\S+$/.test(typed)) return;
+  const sign = await rattleClient.sendRequest("rattle/sign", { uri: event.document.uri.toString(), position: { line: end.line, character: end.character } });
+  if (!sign) return;
+  replacing = replacing.then(() => putSign(editor, end.line, sign.range.start.character, sign.typed, sign.text)).catch(() => {});
+}
+
+/** Signs go in one at a time, since each moves the text after it. */
+let replacing = Promise.resolve();
+
+/** VS Code refuses an edit made against a text that has changed since, as when someone types on. */
+async function putSign(editor, line, character, typed, text) {
+  for (let tries = 0; tries < 20; tries++) {
+    // Only signs to its left can have moved it, and they make it shorter.
+    const at = editor.document.lineAt(line).text.lastIndexOf(typed, character);
+    if (at < 0) return;
+    const range = new vscode.Range(line, at, line, at + typed.length);
+    if (await editor.edit((e) => e.replace(range, text), { undoStopBefore: true, undoStopAfter: false })) return;
+    await new Promise((ok) => setTimeout(ok, 20));
+  }
+}
+
 async function activate(context) {
   output = vscode.window.createOutputChannel("Rattle");
   status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 50);
   status.command = "rattle.showOutput";
   goals = new GoalsPanel(vscode);
-  context.subscriptions.push(output, status, goals);
+  // For the panel's words and the menus; rattle-ls decides for itself, by the same rule.
+  const platform = process.env.RATTLE_LS_PLATFORM ?? `${process.platform}-${process.arch}`;
+  vscode.commands.executeCommand("setContext", "rattle.cannotProve", !/^linux-(x64|x86_64)$/.test(platform));
+  context.subscriptions.push(
+    output,
+    status,
+    goals,
+    vscode.workspace.onDidChangeTextDocument((e) => void replaceSign(e).catch(() => {})),
+  );
 
   context.subscriptions.push(
     vscode.commands.registerCommand("rattle.prove", (uri) => prove(uri instanceof vscode.Uri || typeof uri === "string" ? uri : undefined)),
