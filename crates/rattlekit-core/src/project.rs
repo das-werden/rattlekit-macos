@@ -465,8 +465,7 @@ pub fn no_proofs_here(os: &str, arch: &str) -> Option<String> {
     let ways = if os == "windows" { "WSL, Remote SSH or a dev container" } else { "Remote SSH or an x86-64 dev container" };
     let this = if os == "linux" { format!("{arch} {name}") } else { name.to_string() };
     Some(format!(
-        "Rattle proves code only on {PROOF_PLATFORM}, and this is {this}. To prove this crate, open it through {ways}. \
-         Everything that needs no compiler works here: highlighting, hover, completions, go to definition and lint."
+        "Rattle proves code only on {PROOF_PLATFORM}, and this is {this}. To prove this crate, open it through {ways}."
     ))
 }
 

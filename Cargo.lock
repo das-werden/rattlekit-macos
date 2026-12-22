@@ -441,6 +441,7 @@ dependencies = [
 name = "rattle-ls"
 version = "0.2.0"
 dependencies = [
+ "libc",
  "rattlekit-core",
  "serde",
  "serde_json",

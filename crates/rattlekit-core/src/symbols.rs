@@ -200,6 +200,13 @@ pub fn prefix_at(before: &str) -> Option<(usize, &str)> {
     best
 }
 
+/// The sign whose whole `\name` ends at the end of `before`, and where its backslash is.
+pub fn sign_at(before: &str) -> Option<(usize, &'static str)> {
+    let (start, name) = prefix_at(before)?;
+    let sign = SYMBOLS.iter().find(|s| s.names.contains(&name))?;
+    Some((start, sign.text))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -236,5 +243,7 @@ mod tests {
         assert_eq!(prefix_at("x\\<="), Some((1, "<=")));
         assert_eq!(prefix_at("ℕ \\/\\"), Some((4, "/\\")));
         assert_eq!(prefix_at("\\zzz"), None);
+        assert_eq!(sign_at("n \\<="), Some((2, "≤")));
+        assert_eq!(sign_at("n \\nequi"), None);
     }
 }

@@ -33,6 +33,9 @@ async fn main() {
     }
     let stdin = tokio::io::stdin();
     let stdout = tokio::io::stdout();
-    let (service, socket) = LspService::build(server::Backend::new).custom_method("rattle/prove", server::Backend::prove_request).finish();
+    let (service, socket) = LspService::build(server::Backend::new)
+        .custom_method("rattle/prove", server::Backend::prove_request)
+        .custom_method("rattle/sign", server::Backend::sign_request)
+        .finish();
     Server::new(stdin, stdout, socket).serve(service).await;
 }

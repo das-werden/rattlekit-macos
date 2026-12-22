@@ -44,14 +44,24 @@ pub fn summary(goal: &str) -> Option<String> {
     if kind.starts_with("in_bounds") {
         return Some(format!("the index into `{var}` may be out of bounds"));
     }
+    // The compiler names a value that no variable takes `result`.
+    let goes_to = |what: &str| if var == "result" { String::new() } else { format!(" ({what} goes to `{var}`)") };
     if let Some(op) = kind.strip_prefix("overflow_") {
-        return Some(format!("this `{op}` may overflow (its value goes to `{var}`)"));
+        let op = match op {
+            "add" => "addition",
+            "sub" => "subtraction",
+            "mul" => "multiplication",
+            "neg" => "negation",
+            "div" => "division",
+            other => return Some(format!("this `{other}` may overflow{}", goes_to("its value"))),
+        };
+        return Some(format!("this {op} may overflow{}", goes_to("its value")));
     }
     if kind.starts_with("nonzero") {
-        return Some(format!("the divisor may be zero (the result goes to `{var}`)"));
+        return Some(format!("the divisor may be zero{}", goes_to("the result")));
     }
     if kind.starts_with("not_nan") {
-        return Some(format!("this float operation may give NaN (its value goes to `{var}`)"));
+        return Some(format!("this float operation may give NaN{}", goes_to("its value")));
     }
     if kind == "cast" {
         return Some(format!("the value may not fit the cast to `{var}`'s type"));
@@ -346,7 +356,9 @@ mod tests {
         assert_eq!(summary("in_bounds-items").unwrap(), "the index into `items` may be out of bounds");
         assert_eq!(summary("loop-low-preserved").unwrap(), "loop `low`'s invariant is not proved to be kept by each turn");
         assert_eq!(summary("search-requires-clause-sorted").unwrap(), "`search`'s `requires sorted` is not proved at this call");
-        assert_eq!(summary("overflow_add-mid").unwrap(), "this `add` may overflow (its value goes to `mid`)");
+        assert_eq!(summary("overflow_add-mid").unwrap(), "this addition may overflow (its value goes to `mid`)");
+        assert_eq!(summary("overflow_sub-result").unwrap(), "this subtraction may overflow");
+        assert_eq!(summary("nonzero_div-q").unwrap(), "the divisor may be zero (the result goes to `q`)");
         assert_eq!(summary("weird"), None);
     }
 

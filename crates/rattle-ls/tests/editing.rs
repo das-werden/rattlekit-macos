@@ -4,6 +4,8 @@
 mod common;
 
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::time::Duration;
 
 use common::*;
 use serde_json::{json, Value};
@@ -186,6 +188,18 @@ fn completions_in_a_clause() {
     assert_eq!(range["end"]["character"].as_u64().unwrap() - range["start"]["character"].as_u64().unwrap(), 2);
     assert!(complete_at(&mut lsp, &file, "fn f() { let a = '\\|", Some("\\")).is_empty());
 
+    // The same for a name that was typed before any list opened; never in Rust's own strings.
+    for (tail, want) in [("fn f(n: u8)\n    requires { n \\<=| 3 } {}", Some("≤")), ("fn f() { let a = \"\\to|\"; }", None), ("fn f(n: u8)\n    requires { \\nequi| } {}", None)] {
+        let (text, position) = place(tail);
+        let u = uri(&file);
+        lsp.open(&u, &text);
+        let r = lsp.request("rattle/sign", json!({"uri": u, "position": position}));
+        assert_eq!(r["text"].as_str(), want, "{tail}: {r}");
+        if want.is_some() {
+            assert_eq!(r["typed"], "\\<=");
+        }
+    }
+
     // An AnTT file gets signs, and nothing else.
     let proofs = shop.dir.join("proofs/Lib.antt");
     let u = uri(&proofs);
@@ -301,4 +315,64 @@ fn one_message_for_each_missing_part() {
     let messages = shown(&mut lsp);
     std::fs::remove_file(&lone).unwrap();
     assert!(messages.len() == 1 && messages[0].contains("no Bazel package"), "{messages:#?}");
+}
+
+/// A second save stops the first one's proof. If that proof was waiting for the client to answer
+/// `workspace/codeLens/refresh`, the late answer used to bring the server down (tower-lsp panics on
+/// an answer that nobody waits for).
+#[cfg(unix)]
+#[test]
+fn a_new_proof_while_the_client_owes_an_answer() {
+    use std::os::unix::fs::PermissionsExt;
+    let shop = Shop::new("restart");
+    let slow = shop.dir.join("slow-bazel");
+    std::fs::write(&slow, "#!/bin/sh\nexec sleep 20\n").unwrap();
+    std::fs::set_permissions(&slow, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let u = uri(&shop.main());
+    let mut lsp = Lsp::start_with(&[("RATTLE_LS_PLATFORM", "linux-x86_64")]);
+    lsp.request("initialize", json!({"processId": null, "rootUri": null, "capabilities": {}, "initializationOptions": {"bazel": slow}}));
+    lsp.notify("initialized", json!({}));
+    lsp.open(&u, SHOP);
+    let mut owed = Vec::new();
+    for _ in 0..3 {
+        lsp.save(&u);
+        let refresh = loop {
+            let v = lsp.rx.recv_timeout(Duration::from_secs(10)).expect("a refresh");
+            if v["method"] == "workspace/codeLens/refresh" {
+                break v["id"].clone();
+            }
+        };
+        owed.push(refresh);
+    }
+    for id in owed {
+        lsp.send(json!({"jsonrpc": "2.0", "id": id, "result": null}));
+    }
+    lsp.wait_quiet();
+    let symbols = lsp.request("textDocument/documentSymbol", json!({"textDocument": {"uri": u}}));
+    assert!(!symbols.as_array().unwrap().is_empty(), "the server is still there");
+}
+
+/// `NAME.dev` is a script that runs the prover as a child. Stopping a proof has to stop that child
+/// too: it holds the lock that the next proof waits for.
+#[cfg(unix)]
+#[test]
+fn a_new_proof_stops_all_of_the_old_one() {
+    use std::os::unix::fs::PermissionsExt;
+    let shop = Shop::new("orphan");
+    let mark = shop.dir.join("ended");
+    let bazel = shop.dir.join("fake-bazel");
+    std::fs::write(&bazel, format!("#!/bin/sh\nsh -c 'sleep 1; echo ended >> {}'\necho 'shop passes its trial.'\n", mark.display())).unwrap();
+    std::fs::set_permissions(&bazel, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let u = uri(&shop.main());
+    let mut lsp = Lsp::start_with(&[("RATTLE_LS_PLATFORM", "linux-x86_64")]);
+    lsp.request("initialize", json!({"processId": null, "rootUri": null, "capabilities": {}, "initializationOptions": {"bazel": bazel}}));
+    lsp.notify("initialized", json!({}));
+    lsp.open(&u, SHOP);
+    for _ in 0..3 {
+        lsp.save(&u);
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    assert_eq!(lsp.proof_done()["params"]["state"], "proved");
+    std::thread::sleep(Duration::from_millis(1200));
+    assert_eq!(std::fs::read_to_string(&mark).unwrap().lines().count(), 1, "only the last run may end");
 }

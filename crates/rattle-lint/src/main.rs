@@ -261,6 +261,10 @@ fn main() -> ExitCode {
             .unwrap_or_else(|| PathBuf::from("."));
         findings.extend(proof_findings(&compiler::parse(&text), &module_root));
     } else if opts.proofs != "none" {
+        if let Some(why) = project::no_proofs_here(std::env::consts::OS, std::env::consts::ARCH) {
+            eprintln!("rattle-lint: --proofs {}: {why} The static rules need no `--proofs`.", opts.proofs);
+            return ExitCode::from(2);
+        }
         let mode = if opts.proofs == "build" { ProofMode::Build } else { ProofMode::Dev };
         for k in crates.values() {
             let cmd = project::proof_command(k, &mode, &opts.bazel, &[]);

@@ -340,6 +340,24 @@ impl Backend {
         Ok(Value::Bool(self.prove(&path, function, true).await))
     }
 
+    /// `rattle/sign` with `{ "uri": "..", "position": .. }`: the sign whose `\name` ends there, if
+    /// the text there is AnTT, for a client that replaces a name typed too fast for a list.
+    pub async fn sign_request(&self, params: Value) -> Result<Value> {
+        let path = params.get("uri").and_then(|u| u.as_str()).and_then(|u| Url::parse(u).ok()).as_ref().and_then(path_of);
+        let position = params.get("position").and_then(|p| serde_json::from_value::<Position>(p.clone()).ok());
+        let (Some(path), Some(position)) = (path, position) else { return Ok(Value::Null) };
+        let st = self.state.lock().unwrap();
+        let Some(text) = st.docs.get(&path) else { return Ok(Value::Null) };
+        let idx = LineIndex::new(text);
+        let end = idx.offset(text, position);
+        let line = text[..end].rfind('\n').map(|i| i + 1).unwrap_or(0);
+        let Some((start, sign)) = rattlekit_core::symbols::sign_at(&text[line..end]) else { return Ok(Value::Null) };
+        if is_source(&path) && !matches!(Cursor::new(&text[..end]).place, Place::Antt { .. }) {
+            return Ok(Value::Null);
+        }
+        Ok(serde_json::json!({ "text": sign, "typed": &text[line + start..end], "range": idx.range(text, line + start, end) }))
+    }
+
     /// The compiler's name of the function around a position.
     fn function_at(&self, path: &Path, position: Position) -> Option<String> {
         let krate = Crate::locate(path)?;
@@ -366,6 +384,16 @@ impl Backend {
                 seconds,
             })
             .await;
+    }
+
+    /// Asks the client to ask for the lenses again. In a task of its own, which nothing aborts:
+    /// tower-lsp panics on the answer to a request whose sender is gone, and a new proof aborts the
+    /// task of the one before.
+    fn refresh_lenses(&self) {
+        let client = self.client.clone();
+        tokio::spawn(async move {
+            let _ = client.code_lens_refresh().await;
+        });
     }
 
     async fn publish(&self, label: &str) {
@@ -404,8 +432,8 @@ impl Backend {
         let bazel = self.config().bazel;
         let trouble = if krate.is_none() && !asked {
             return false;
-        } else if let Some(message) = no_proofs_here() {
-            Some(("platform", message))
+        } else if let Some(why) = no_proofs_here() {
+            Some(("platform", format!("{why} Everything that needs no compiler works here: highlighting, hover, completions, go to definition and lint.")))
         } else if let Some(krate) = &krate {
             (!can_run(&bazel, &krate.module_root)).then(|| {
                 ("bazel", format!("Proofs run through Bazel, and `{bazel}` was not found. Install Bazelisk as `bazel`, or name it in the setting `rattle.bazel`; Rattle's README has the rest of the setup."))
@@ -455,7 +483,7 @@ impl Backend {
             };
             let what = only.clone().unwrap_or_else(|| label.clone());
             self.status("proving", &label, format!("Proving {what}…"), 0, 0, 0.0).await;
-            let _ = self.client.code_lens_refresh().await;
+            self.refresh_lenses();
             self.client.log_message(MessageType::INFO, format!("rattle-ls: {} (in {})", cmd.display(), cmd.cwd.display())).await;
             let (text, ok) = match run(&cmd, config.niceness, config.timeout_secs).await {
                 Ok(o) => o,
@@ -530,8 +558,9 @@ impl Backend {
             self.client.log_message(MessageType::WARNING, format!("rattle-ls: {} failed with no message that it understands:\n{}", cmd.display(), tail.join("\n"))).await;
         }
         self.publish(&label).await;
-        let _ = self.client.code_lens_refresh().await;
-        let (state, message) = if goals > 0 {
+        self.refresh_lenses();
+        // Of one function's check, its own errors say more than the goals that others have.
+        let (state, message) = if goals > 0 && (errors == 0 || only.is_none()) {
             ("failed", format!("{goals} goal{} not proved in {label}", if goals == 1 { "" } else { "s" }))
         } else if errors > 0 {
             ("failed", format!("{errors} error{} in {label}", if errors == 1 { "" } else { "s" }))
@@ -785,6 +814,21 @@ impl Backend {
     }
 }
 
+/// A command's process group, stopped as a whole if the command is given up: `bazel run` ends as a
+/// script whose child is the prover. (Bazel's server is in a session of its own, and stays.)
+#[cfg_attr(not(unix), allow(dead_code))]
+struct Group(Option<u32>);
+
+impl Drop for Group {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        if let Some(pid) = self.0 {
+            // SAFETY: `kill` takes no memory; the group is the one that `process_group(0)` made.
+            unsafe { libc::kill(-(pid as i32), libc::SIGKILL) };
+        }
+    }
+}
+
 async fn run(cmd: &project::Command, niceness: i32, timeout_secs: u64) -> std::io::Result<(String, bool)> {
     let mut c = if niceness > 0 {
         let mut c = tokio::process::Command::new("nice");
@@ -799,9 +843,15 @@ async fn run(cmd: &project::Command, niceness: i32, timeout_secs: u64) -> std::i
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
+    #[cfg(unix)]
+    c.process_group(0);
     let child = c.spawn()?;
+    let mut group = Group(child.id());
     let out = match tokio::time::timeout(Duration::from_secs(timeout_secs), child.wait_with_output()).await {
-        Ok(r) => r?,
+        Ok(r) => {
+            group.0 = None;
+            r?
+        }
         Err(_) => return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, format!("timed out after {timeout_secs} s"))),
     };
     let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
@@ -901,7 +951,7 @@ impl LanguageServer for Backend {
             self.schedule_check(&path);
         }
         if lens_changed {
-            let _ = self.client.code_lens_refresh().await;
+            self.refresh_lenses();
         }
     }
 
