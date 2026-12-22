@@ -246,7 +246,7 @@ impl Backend {
                     self.send_goals(key).await;
                 }
                 self.set_running(&package, generation, None);
-                self.status("error", &place, format!("Bazel can't read {place}; see the output"), 0, 0, 0.0).await;
+                self.status("error", &place, format!("Bazel gave no answer about {place}; see the output"), 0, 0, 0.0).await;
                 return;
             }
         };

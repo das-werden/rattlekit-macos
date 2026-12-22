@@ -36,7 +36,7 @@ with nothing else to install.
 | Outline, hover, go to definition, completions, signature help | ✓ | ✓ | ✓ | ✓ |
 | rattle-lint's static rules, in the editor and on the command line | ✓ | ✓ | ✓ | ✓ |
 | Errors as you type, proofs, the Goals panel, formatting | with a Rattle checkout | from a dev container¹ or Remote SSH | from a dev container¹ or Remote SSH | from WSL, a dev container or Remote SSH |
-| How 0.2.0 was tested | VS Code, end to end, with proofs | the server's tests, in an emulator | the package's contents only: not run on a Mac | VS Code on Windows 11 x64, without proofs |
+| How 0.2.0 was tested | VS Code, end to end, with proofs | the server's editing tests, in an emulator | the package's contents only: not run on a Mac | VS Code on Windows 11 x64, without proofs |
 
 ¹ An x86-64 one. In a remote window VS Code installs the x86-64 Linux package by itself.
 
@@ -85,7 +85,7 @@ to prove it:
   file that Bazel names for it (dependencies, specs, proofs, BUILD files, the rules, the compiler),
   and the module's Bazel settings. A new comment counts too. If you undo the edit, "proved" is back.
 
-This costs about 0.1 s for the query on each check and, when goals are open, about 1 s for the second
+This costs 0.1 to 0.2 s of queries on each check and, when goals are open, about 1 s for the second
 trial. On 42 of Rattle's own programs, all 236 functions were called proved, as they should be.
 
 With no Rattle checkout, the standard library is a copy of its public signatures and contracts at
