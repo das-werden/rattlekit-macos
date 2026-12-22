@@ -10,6 +10,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { vsix } from "./lib.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "../../..");
@@ -18,7 +19,6 @@ const out = path.resolve(process.argv[2] || path.join(repo, "docs/media/x/demo.m
 const vscodeDir = process.env.VSCODE_DIR || path.join(home, "tools/vscode-e2e/VSCode-linux-x64");
 const rattle = process.env.RATTLE_SRC || path.join(home, "tools/rattle-try/src/rattle");
 const bazel = process.env.RATTLE_BAZEL || path.join(home, "tools/rattle-try/bazel");
-const vsix = fs.readdirSync(path.join(repo, "editors/vscode")).filter((f) => f.endsWith(".vsix")).map((f) => path.join(repo, "editors/vscode", f))[0];
 const display = process.env.DISPLAY;
 const x11Env = { ...process.env };
 delete x11Env.WAYLAND_DISPLAY;
