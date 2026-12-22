@@ -285,7 +285,10 @@ fn a_method_with_goals_is_not_proved() {
     let done = lsp.proof_done();
     assert_eq!(done["params"]["goals"], 1);
     let status = |goals: &serde_json::Value| goals["functions"].as_array().unwrap().iter().map(|f| format!("{} {}", f["name"].as_str().unwrap(), f["status"].as_str().unwrap())).collect::<Vec<_>>();
-    assert_eq!(status(&goals), ["Account::add open", "deposit proved", "fee proved", "main proved"]);
+    // A caller's proof rests on `deposit`'s contract, which is another now.
+    assert_eq!(status(&goals), ["Account::add open", "deposit proved", "fee changed", "main changed"]);
+    let titles: Vec<String> = lenses(&mut lsp, &u).into_iter().map(|l| l.1).collect();
+    assert_eq!(titles, ["✗ 1 goal not proved", "✓ proved (trial)", "▶ prove again (changed since its proof)", "▶ prove again (changed since its proof)"]);
     let diags = lsp.latest_diagnostics(&u);
     let open: Vec<_> = diags.iter().filter(|d| d["code"] == "unproved-goal").collect();
     assert_eq!(open.len(), 1);
@@ -365,4 +368,54 @@ fn type_errors_with_vs_codes_settings() {
     while !lsp.diagnostics(&u, Duration::from_secs(30)).iter().any(|d| d["message"] == "expected `bool`, found `u32`") {
         assert!(Instant::now() < deadline);
     }
+}
+
+/// "Proved" is said only of what was proved: not of a test, which `NAME.dev` leaves out; not of code
+/// that changed since; not of a crate of which one function was checked. And a goal in code that a
+/// macro wrote is counted, though no function of the text has it.
+#[test]
+fn proved_means_proved() {
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(rattle) = rattle_src() else { return };
+    let pkg = Package::of(&rattle, "accounts", "means");
+    let main = pkg.main();
+    let u = uri(&main);
+    let text = "#![targets(\"x86_64-linux\")]\n#![total]\nmacro_rules! adder { ($name:ident) => { pub fn $name(n: u32) -> u32 { n + 1 } } }\nadder!(made);\npub fn small(n: u32) -> u32 requires { n < 9 } { n }\npub fn user() -> u32 { small(1) }\n#[test]\nfn overflows() { let a: u32 = std::hint::black_box(4294967295); let _b = a + 1; }\n#[partial]\n#[unconfined]\nfn main() {}\n";
+    std::fs::write(&main, text).unwrap();
+    std::fs::remove_file(pkg.dir.join("src/raw.rt")).unwrap();
+    let build = pkg.dir.join("BUILD.bazel");
+    std::fs::write(&build, std::fs::read_to_string(&build).unwrap().replace("    unproved = [\"raw\"],\n", "")).unwrap();
+    let mut lsp = Lsp::start();
+    lsp.init(&rattle);
+    lsp.open(&u, text);
+    let show = |goals: &serde_json::Value| goals["functions"].as_array().unwrap().iter().map(|f| format!("{} {} {}", f["name"].as_str().unwrap(), f["status"].as_str().unwrap(), f["goals"].as_array().unwrap().len())).collect::<Vec<_>>();
+
+    // One function alone: the crate isn't proved.
+    lsp.request("rattle/prove", json!({"uri": u, "function": "user"}));
+    let goals = goals_of(&mut lsp);
+    assert_eq!(show(&goals), ["user proved 0"]);
+    assert_eq!(lsp.proof_done()["params"]["state"], "partly");
+
+    // The whole crate: the macro's goal counts, and the test has no verdict.
+    lsp.save(&u);
+    let goals = goals_of(&mut lsp);
+    assert_eq!(show(&goals), ["made open 1", "small proved 0", "user proved 0", "main proved 0"]);
+    let done = lsp.proof_done();
+    assert_eq!((&done["params"]["state"], &done["params"]["goals"]), (&json!("failed"), &json!(1)));
+    let titles = |lsp: &mut Lsp| lenses(lsp, &u).into_iter().map(|l| l.1).collect::<Vec<_>>();
+    assert_eq!(titles(&mut lsp), ["✓ proved (trial)", "✓ proved (trial)", "▶ prove", "✓ proved (trial)"]);
+
+    // An edit in a body takes back only that function's; a comment, none; a contract, all.
+    let again = "▶ prove again (changed since its proof)";
+    lsp.change(&u, 2, &text.replace("{ small(1) }", "{ small(2) }"));
+    assert_eq!(titles(&mut lsp), ["✓ proved (trial)", again, "▶ prove", "✓ proved (trial)"]);
+    lsp.change(&u, 3, &text.replace("pub fn user", "// A note.\npub fn user"));
+    assert_eq!(titles(&mut lsp), ["✓ proved (trial)", "✓ proved (trial)", "▶ prove", "✓ proved (trial)"]);
+    lsp.change(&u, 4, &text.replace("n < 9", "n < 1"));
+    assert_eq!(titles(&mut lsp), [again, again, "▶ prove", again]);
+
+    // With no proof on save, a save still tells a panel what no longer holds.
+    lsp.notify("workspace/didChangeConfiguration", json!({"settings": {"rattle": {"proofOnSave": false, "bazel": bazel()}}}));
+    lsp.save(&u);
+    assert_eq!(show(&goals_of(&mut lsp)), ["made open 1", "small changed 0", "user changed 0", "main changed 0"]);
 }

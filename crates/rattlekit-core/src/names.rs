@@ -14,6 +14,8 @@ pub struct Named<'a> {
     /// For people: `Pair::sum`, `deep::er::two`.
     pub shown: String,
     pub item: &'a Item,
+    /// A `#[test]`, or in a `#[cfg(test)]` module: `NAME.dev` doesn't prove it, and a build does.
+    pub is_test: bool,
 }
 
 /// The module of a file, from its path under the folder of the crate's root: `deep/er.rt` is
@@ -47,10 +49,16 @@ pub fn impl_target(header: &str) -> Option<String> {
     path.rsplit("::").next().filter(|s| !s.is_empty()).map(|s| s.to_string())
 }
 
+/// Whether an item is compiled only for tests.
+pub fn is_for_tests(item: &Item) -> bool {
+    item.attrs.iter().any(|a| a.name == "test" || (a.name == "cfg" && a.text.contains("(test)")))
+}
+
 /// Every function of a file that has a name in the compiler's sense, in order.
 pub fn functions<'a>(outline: &'a Outline, module: &[String]) -> Vec<Named<'a>> {
-    fn go<'a>(items: &'a [Item], module: &mut Vec<String>, holder: Option<&Item>, out: &mut Vec<Named<'a>>) {
+    fn go<'a>(items: &'a [Item], module: &mut Vec<String>, holder: Option<&Item>, in_tests: bool, out: &mut Vec<Named<'a>>) {
         for item in items {
+            let is_test = in_tests || is_for_tests(item);
             match item.kind {
                 ItemKind::Fn => {
                     let mut compiler: Vec<String> = module.clone();
@@ -64,20 +72,20 @@ pub fn functions<'a>(outline: &'a Outline, module: &[String]) -> Vec<Named<'a>> 
                     }
                     compiler.push(item.name.clone());
                     shown.push(item.name.clone());
-                    out.push(Named { compiler: compiler.join("-"), shown: shown.join("::"), item });
+                    out.push(Named { compiler: compiler.join("-"), shown: shown.join("::"), item, is_test });
                 }
                 ItemKind::Mod => {
                     module.push(item.name.clone());
-                    go(&item.children, module, None, out);
+                    go(&item.children, module, None, is_test, out);
                     module.pop();
                 }
-                ItemKind::Impl | ItemKind::Trait => go(&item.children, module, Some(item), out),
+                ItemKind::Impl | ItemKind::Trait => go(&item.children, module, Some(item), is_test, out),
                 _ => {}
             }
         }
     }
     let mut out = Vec::new();
-    go(&outline.items, &mut module.to_vec(), None, &mut out);
+    go(&outline.items, &mut module.to_vec(), None, false, &mut out);
     out
 }
 
@@ -114,6 +122,13 @@ mod tests {
         let far = parse("impl crate::Account { pub fn far(self) {} }");
         let module = module_of(Path::new("/c/src/main.rt"), Path::new("/c/src/deep/er.rt"));
         assert_eq!(functions(&far, &module)[0].compiler, "deep-er-impl-crate-Account-far");
+    }
+
+    #[test]
+    fn knows_tests() {
+        let o = parse("fn a() {}\n#[test]\nfn b() {}\n#[cfg(test)]\nmod tests { fn c() {} mod deep { fn d() {} } }\n#[cfg(feature = \"test\")]\nfn e() {}");
+        let tests: Vec<String> = functions(&o, &[]).into_iter().filter(|f| f.is_test).map(|f| f.item.name.clone()).collect();
+        assert_eq!(tests, ["b", "c", "d"]);
     }
 
     #[test]

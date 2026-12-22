@@ -179,10 +179,10 @@ impl Lsp {
         }
     }
 
-    /// The next status that ends a proof run: `proved`, `failed` or `error`.
+    /// The next status that ends a proof run: `proved`, `partly`, `failed` or `error`.
     pub fn proof_done(&mut self) -> Value {
         self.wait(Duration::from_secs(600), |v| {
-            v["method"] == "rattle/status" && matches!(v["params"]["state"].as_str(), Some("proved" | "failed" | "error"))
+            v["method"] == "rattle/status" && matches!(v["params"]["state"].as_str(), Some("proved" | "partly" | "failed" | "error"))
         })
     }
 

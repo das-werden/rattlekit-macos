@@ -1,5 +1,6 @@
 //! Outlines of files, cached by modification time, and lookups of items by name.
 
+use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -7,9 +8,22 @@ use std::time::SystemTime;
 use rattlekit_core::outline::{self, Item, ItemKind, Outline};
 use rattlekit_core::stdlib::{self, Modules};
 
+use crate::basis::Shape;
+
 pub struct Parsed {
     pub text: String,
     pub outline: Outline,
+    shape: OnceCell<Shape>,
+}
+
+impl Parsed {
+    fn new(text: String) -> Parsed {
+        Parsed { outline: outline::parse(&text), text, shape: OnceCell::new() }
+    }
+
+    pub fn shape(&self) -> &Shape {
+        self.shape.get_or_init(|| Shape::of(&self.text, &self.outline))
+    }
 }
 
 /// An item found by name, with where it is.
@@ -41,15 +55,14 @@ impl Index {
         if let Some(text) = open_text {
             let stale = self.files.get(path).map_or(true, |(_, p)| p.text != text);
             if stale {
-                self.files.insert(path.to_path_buf(), (None, Parsed { text: text.to_string(), outline: outline::parse(text) }));
+                self.files.insert(path.to_path_buf(), (None, Parsed::new(text.to_string())));
             }
         } else {
             let m = mtime(path);
             let stale = self.files.get(path).map_or(true, |(t, _)| t.is_none() || *t != m);
             if stale {
                 let text = std::fs::read_to_string(path).ok()?;
-                let outline = outline::parse(&text);
-                self.files.insert(path.to_path_buf(), (m, Parsed { text, outline }));
+                self.files.insert(path.to_path_buf(), (m, Parsed::new(text)));
             }
         }
         self.files.get(path).map(|(_, p)| p)
@@ -75,7 +88,7 @@ impl Index {
         let mut out = Vec::new();
         let Some(rattle_root) = rattle_root else {
             for (path, text) in stdlib::snapshot_files() {
-                self.files.insert(path.clone(), (None, Parsed { text: text.to_string(), outline: outline::parse(text) }));
+                self.files.insert(path.clone(), (None, Parsed::new(text.to_string())));
                 out.push(path);
             }
             self.library.insert(None, out.clone());

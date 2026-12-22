@@ -8,6 +8,7 @@
 //! - It formats a file with Rattle's own formatter.
 //! - `rattle/goals` tells a client the open goals of each function, for a panel.
 
+mod basis;
 mod complete;
 mod cursor;
 mod index;

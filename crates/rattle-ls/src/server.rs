@@ -17,6 +17,7 @@ use tower_lsp::lsp_types::notification::Notification;
 use tower_lsp::lsp_types::*;
 use tower_lsp::{Client, LanguageServer};
 
+use crate::basis::{self, Basis};
 use crate::complete;
 use crate::cursor::{Cursor, Place};
 use crate::index::Index;
@@ -72,13 +73,17 @@ impl Default for Config {
     }
 }
 
+/// The lens of a function that was proved before an edit that its proof may rest on.
+const CHANGED: &str = "▶ prove again (changed since its proof)";
+
 /// `rattle/status`: what the server is doing, for a status bar.
 pub enum StatusNotification {}
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StatusParams {
-    /// `proving`, `checking`, `proved`, `failed`, `error`, `idle`; `built` for a crate whose rule
+    /// `proving`, `checking`, `proved`, `failed`, `error`, `idle`; `partly` when what was asked for
+    /// is proved, but not all of the crate as it stands; `built` for a crate whose rule
     /// has `proved = False`; `unavailable` where proofs can't run, with why in `message`.
     pub state: String,
     pub label: String,
@@ -98,6 +103,8 @@ struct CrateState {
     proof_running: bool,
     proof_generation: u64,
     proof_task: Option<tokio::task::JoinHandle<()>>,
+    /// What `rattle/goals` last said.
+    told: Option<GoalsParams>,
     /// The prefix of the functions that the running check is limited to.
     proof_only: Option<String>,
     results: Results,
@@ -476,6 +483,8 @@ impl Backend {
         let label = krate.label();
         let asked = if config.proof_mode == "build" { ProofMode::Build } else { ProofMode::Dev };
         let started = Instant::now();
+        // The compiler reads the files now. What is typed from here on it doesn't see.
+        let rested = Self::basis_on_disk(&krate);
         let (cmd, text, ok, report) = loop {
             let cmd = match &only {
                 Some(name) => project::function_command(&krate, name, &config.bazel, &config.bazel_args),
@@ -514,8 +523,9 @@ impl Backend {
         let mode = if only.is_none() && project::effective_mode(&krate, &asked) == ProofMode::Build { "build" } else { "trial" };
         let map = diagnostics::path_mapper(krate.module_root.clone(), None);
         let root = krate.root_file.clone();
-        let (goals, errors, functions) = {
+        let (goals, errors, functions, all_proved) = {
             let mut st = self.state.lock().unwrap();
+            let now = Self::basis_now(&mut st, &krate);
             let State { docs, crates, .. } = &mut *st;
             let Some(cs) = crates.get_mut(&label) else { return };
             if cs.proof_generation != generation {
@@ -542,6 +552,7 @@ impl Backend {
                 map: &map,
                 diags: &diags,
                 range: &|d| lsp_range(&lines, &d.path, &d.range),
+                basis: &rested,
             });
             // What the run said nothing of keeps its goals.
             match only.as_deref() {
@@ -551,7 +562,11 @@ impl Backend {
             cs.proof_diags.extend(diags);
             cs.proof_running = false;
             cs.proof_only = None;
-            (cs.results.open_goals(), cs.results.compile_errors, cs.results.views())
+            // Every function that a check of the whole crate would cover.
+            let mut whole = Results::default();
+            whole.take(&Run { report: &compiler::Report { passed: true, ..Default::default() }, ok: true, only: None, mode, krate: &krate, sources: &sources, map: &map, diags: &[], range: &|_| Range::default(), basis: &now });
+            let all_proved = cs.results.all_proved(whole.functions.keys().map(|k| k.as_str()), &now);
+            (cs.results.open_goals(), cs.results.compile_errors, cs.results.views(&now), all_proved)
         };
         if !ok && report.messages.is_empty() {
             let tail: Vec<&str> = text.lines().rev().take(15).collect::<Vec<_>>().into_iter().rev().collect();
@@ -566,24 +581,20 @@ impl Backend {
             ("failed", format!("{errors} error{} in {label}", if errors == 1 { "" } else { "s" }))
         } else if ok && krate.rule.unproved {
             ("built", format!("{label} is built, but not proved: its rule has `proved = False`"))
-        } else if let (true, Some(name)) = (ok, &only) {
-            ("proved", format!("`{name}` proved in {label} (trial, {seconds:.1} s)"))
+        } else if let (true, Some(name), false) = (ok, &only, all_proved) {
+            ("partly", format!("`{name}` proved (trial, {seconds:.1} s). Prove the crate to check the rest of {label}."))
+        } else if ok && !all_proved {
+            ("partly", format!("{label} was proved as it was {seconds:.1} s ago ({mode}), and has changed since"))
         } else if ok {
             ("proved", format!("{label} proved ({mode}, {seconds:.1} s)"))
         } else {
             ("error", format!("{} failed; see the output", cmd.display()))
         };
-        self.client
-            .send_notification::<GoalsNotification>(GoalsParams {
-                label: label.clone(),
-                name: krate.rule.name.clone(),
-                state: state.into(),
-                mode: mode.into(),
-                seconds,
-                errors,
-                functions,
-            })
-            .await;
+        let params = GoalsParams { label: label.clone(), name: krate.rule.name.clone(), state: state.into(), mode: mode.into(), seconds, errors, functions };
+        if let Some(cs) = self.state.lock().unwrap().crates.get_mut(&label) {
+            cs.told = Some(params.clone());
+        }
+        self.client.send_notification::<GoalsNotification>(params).await;
         self.status(state, &label, message, goals, errors, seconds).await;
     }
 
@@ -680,8 +691,34 @@ impl Backend {
         krate.source_files().into_iter().map(|p| { let t = st.docs.get(&p).cloned(); (p, t) }).collect()
     }
 
-    /// What is known of a function, by the compiler's name for it.
-    fn fn_status(st: &State, krate: &Crate, module: &[String], name: &str) -> Option<String> {
+    /// What the crate's proofs rest on, as its files are.
+    fn basis_on_disk(krate: &Crate) -> Basis {
+        let files: Vec<(PathBuf, rattlekit_core::outline::Outline, basis::Shape)> = krate
+            .source_files()
+            .into_iter()
+            .filter_map(|p| {
+                let text = std::fs::read_to_string(&p).ok()?;
+                let outline = rattlekit_core::outline::parse(&text);
+                let shape = basis::Shape::of(&text, &outline);
+                Some((p, outline, shape))
+            })
+            .collect();
+        basis::of_crate(krate, files.iter().map(|(p, o, s)| (p.as_path(), o, s.clone())))
+    }
+
+    /// The same, with the editor's text where a file is open.
+    fn basis_now(st: &mut State, krate: &Crate) -> Basis {
+        let files = Self::crate_files(st, krate);
+        for (p, t) in &files {
+            st.index.load(p, t.as_deref());
+        }
+        let index = &st.index;
+        basis::of_crate(krate, files.iter().filter_map(|(p, _)| index.peek(p).map(|f| (p.as_path(), &f.outline, f.shape().clone()))))
+    }
+
+    /// What is known of a function, by the compiler's name for it. `now` is what its proof would
+    /// rest on as the text stands.
+    fn fn_status(st: &State, krate: &Crate, module: &[String], name: &str, now: &Basis) -> Option<String> {
         if krate.rule.unproved {
             return Some("not proved: the rule has `proved = False`".into());
         }
@@ -695,6 +732,7 @@ impl Backend {
         let f = cs.results.functions.get(name)?;
         Some(match f.view.goals.len() {
             0 if f.view.status == "open" => "✗ not proved".into(),
+            0 if !cs.results.is_proved(name, now) => CHANGED.into(),
             0 if f.mode == "build" => "✓ proved".into(),
             0 => "✓ proved (trial)".into(),
             1 => "✗ 1 goal not proved".into(),
@@ -975,6 +1013,25 @@ impl LanguageServer for Backend {
         let Some(path) = path_of(&params.text_document.uri) else { return };
         if self.config().proof_on_save {
             self.prove(&path, None, false).await;
+            return;
+        }
+        // No new proof, so a panel has to hear what the edits took away from the last one.
+        let Some(krate) = Crate::locate(&path) else { return };
+        let told = {
+            let mut st = self.state.lock().unwrap();
+            let now = Self::basis_now(&mut st, &krate);
+            st.crates.get_mut(&krate.label()).and_then(|cs| {
+                let mut p = cs.told.clone()?;
+                p.functions = cs.results.views(&now);
+                if p.state == "proved" && p.functions.iter().any(|f| f.status == "changed") {
+                    p.state = "partly".into();
+                }
+                cs.told = Some(p.clone());
+                Some(p)
+            })
+        };
+        if let Some(p) = told {
+            self.client.send_notification::<GoalsNotification>(p).await;
         }
     }
 
@@ -1008,7 +1065,8 @@ impl LanguageServer for Backend {
             let status = match &krate {
                 Some(k) if item.kind == ItemKind::Fn && p.starts_with(&k.package) => {
                     let (module, names) = Self::names_of(&mut st, k, p);
-                    names.get(&item.name_span.start).and_then(|n| Self::fn_status(&st, k, &module, n))
+                    let now = Self::basis_now(&mut st, k);
+                    names.get(&item.name_span.start).and_then(|n| Self::fn_status(&st, k, &module, n, &now))
                 }
                 _ => None,
             };
@@ -1090,6 +1148,7 @@ impl LanguageServer for Backend {
         }
         let mut st = self.state.lock().unwrap();
         let (module, names) = Self::names_of(&mut st, &krate, &path);
+        let now = Self::basis_now(&mut st, &krate);
         let open = st.docs.get(&path).cloned();
         let (starts, text) = {
             let Some(parsed) = st.index.load(&path, open.as_deref()) else { return Ok(None) };
@@ -1102,7 +1161,7 @@ impl LanguageServer for Backend {
             let Some(name) = names.get(&at) else { continue };
             let pos = idx.position(&text, at);
             let range = Range::new(Position::new(pos.line, 0), Position::new(pos.line, 0));
-            let title = Self::fn_status(&st, &krate, &module, name).unwrap_or_else(|| "▶ prove".into());
+            let title = Self::fn_status(&st, &krate, &module, name, &now).unwrap_or_else(|| "▶ prove".into());
             // One that the rule leaves out has nothing to run.
             let command = if title.starts_with("not proved:") { String::new() } else { "rattle-ls.prove".into() };
             lenses.push(CodeLens {
