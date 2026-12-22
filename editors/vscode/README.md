@@ -12,12 +12,14 @@ made, endorsed or supported by Anthropic. It is part of
 Rattle's compiler and prover run only on x86-64 Linux. Everything that doesn't need them works on
 every system, with nothing to install but this extension.
 
-| | x86-64 Linux | macOS, Windows, ARM64 Linux |
+| | x86-64 Linux | Windows, ARM64 Linux, macOS (soon) |
 |---|---|---|
 | Highlighting, snippets, `\name` input for `→ ≡ ℕ` | ✓ | ✓ |
 | Outline, hover, go to definition, completions, signature help | ✓ | ✓ |
 | Lint: contracts that mislead, `unsafe` without a contract, foreign axioms | ✓ | ✓ |
 | Errors as you type, proofs, the Goals panel, formatting | with a Rattle checkout | through Remote SSH, WSL or an x86-64 dev container |
+
+The macOS packages come once they have been tested on a Mac.
 
 Where proofs can't run, the extension says so once and leaves you alone.
 
@@ -84,7 +86,7 @@ The language server, `rattle-ls`, is in the extension.
 - "Proved" means that this crate's own check covered that function, and that nothing it rests on has
   changed since: any edit, in the crate or in one below it, saved or not, takes it back until the next
   check. When the extension can't be sure, it says "not checked" and why. That is always so for
-  `#[test]` functions, and for code behind a macro or a `#[cfg]` that it can't settle.
+  `#[test]` functions, for methods in an `impl Type<'_>`, and for code behind a macro or a `#[cfg]` that it can't settle.
 - "Proved" assumes the crate's axioms and the contracts of foreign functions, as Rattle does.
 - Completions, hover and go to definition are syntactic: they know a variable's type only when its
   declaration shows it. With no Rattle checkout, the standard library is a copy of its public

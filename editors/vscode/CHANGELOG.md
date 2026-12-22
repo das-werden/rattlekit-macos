@@ -2,7 +2,8 @@
 
 ## 0.2.0 (2026-12-22)
 
-Works on macOS, Windows and ARM64 Linux, not only on x86-64 Linux. Rattle proves code only on x86-64
+Works on Windows and ARM64 Linux, not only on x86-64 Linux; macOS follows once it is tested on a Mac.
+Rattle proves code only on x86-64
 Linux; everywhere else, all that needs no compiler works, and the extension says once how to prove
 from there.
 

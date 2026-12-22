@@ -36,7 +36,7 @@ with nothing else to install.
 | Outline, hover, go to definition, completions, signature help | ✓ | ✓ | ✓ | ✓ |
 | rattle-lint's static rules, in the editor and on the command line | ✓ | ✓ | ✓ | ✓ |
 | Errors as you type, proofs, the Goals panel, formatting | with a Rattle checkout | from a dev container¹ or Remote SSH | from a dev container¹ or Remote SSH | from WSL, a dev container or Remote SSH |
-| How 0.2.0 was tested | VS Code, end to end, with proofs | the server's editing tests, in an emulator | the package's contents only: not run on a Mac | VS Code on Windows 11 x64, without proofs |
+| How 0.2.0 was tested | VS Code, end to end, with proofs | the server's editing tests, in an emulator | not run on a Mac yet, so its packages are not published | VS Code on Windows 11 x64, without proofs |
 
 ¹ An x86-64 one. In a remote window VS Code installs the x86-64 Linux package by itself.
 
@@ -85,8 +85,7 @@ to prove it:
   file that Bazel names for it (dependencies, specs, proofs, BUILD files, the rules, the compiler),
   and the module's Bazel settings. A new comment counts too. If you undo the edit, "proved" is back.
 
-This costs 0.1 to 0.2 s of queries on each check and, when goals are open, about 1 s for the second
-trial. On 42 of Rattle's own programs, all 236 functions were called proved, as they should be.
+This adds about 1.2 s to each check of a small crate, with or without open goals. On 42 of Rattle's own programs, all 236 functions were called proved, as they should be.
 
 With no Rattle checkout, the standard library is a copy of its public signatures and contracts at
 Rattle commit 3237c1496 ([`std.rt`](crates/rattlekit-core/data/std.rt)), which rattle-ls carries.
@@ -106,18 +105,17 @@ To edit, none. For proofs, type errors and formatting:
 ### rattle-ls and rattle-lint
 
 Each [release](https://github.com/ohernandezdev/rattlekit/releases) has both programs for Linux (x86-64
-and ARM64, static), macOS (Intel and Apple Silicon, 11 or later) and Windows (x64 and ARM64):
+and ARM64, static) and Windows (x64 and ARM64). The macOS ones come once they have run on a Mac; until
+then, build them there with the `cargo install` below.
 
 ```sh
-# x86_64-unknown-linux-musl, aarch64-unknown-linux-musl, x86_64-apple-darwin, aarch64-apple-darwin
+# x86_64-unknown-linux-musl, aarch64-unknown-linux-musl
 target=x86_64-unknown-linux-musl
 curl -L https://github.com/ohernandezdev/rattlekit/releases/download/v0.2.0/rattlekit-0.2.0-$target.tar.gz | tar xz
 mkdir -p ~/.local/bin && mv rattlekit-0.2.0-$target/rattle-* ~/.local/bin/    # a folder on your PATH
 ```
 
-On Windows, take `rattlekit-0.2.0-x86_64-pc-windows-msvc.zip`. `SHA256SUMS` has the hashes. The
-programs are not notarized: on a Mac, one that a browser downloaded needs
-`xattr -d com.apple.quarantine rattle-ls rattle-lint` once; `curl` doesn't mark its downloads.
+On Windows, take `rattlekit-0.2.0-x86_64-pc-windows-msvc.zip`. `SHA256SUMS` has the hashes.
 
 Or build them: `cargo install --git https://github.com/ohernandezdev/rattlekit rattle-ls rattle-lint`.
 
@@ -307,8 +305,13 @@ contracts yet) and test fixtures that break rules on purpose; the clause rules
 - **"Proved" is given sparingly.** Any edit, even to a comment, takes it back for the whole crate and
   for the crates above it, until the next check. These say "not checked" although their check may have
   passed: `#[test]` functions, in both modes; functions in a module that a macro writes, or behind a
-  `#[cfg]` or `#[cfg_attr]` that rattle-ls can't settle; two functions that it can't tell apart; and a
+  `#[cfg]` or `#[cfg_attr]` that rattle-ls can't settle; methods in an `impl Type<'_>`; two functions
+  that it can't tell apart; and a
   function whose name begins the name of one with open goals (`add`, when `add_all` has some).
+- **A `select()` as the value of `proved`** on a `rattle_binary` is not read in `proofMode = "build"`:
+  functions can say "proved" though the branch that Bazel took is `False`. `dev` mode is right.
+- **Saving two crates of one package at once** may check only the last one; the other says "changed
+  since its proof".
 - **"Proved" assumes what the crate assumes**: its axioms, and the contracts of foreign functions.
   rattle-lint lists both.
 - **rattle-ls doesn't see everything that could change a proof.** It doesn't watch environment
