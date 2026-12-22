@@ -3,8 +3,8 @@
 
 /**
  * @typedef {{ name: string, summary: string, statement: string, notes: string[], location: any }} Goal
- * @typedef {{ name: string, compilerName: string, location: any, status: string, goals: Goal[], facts: string[] }} Fn
- * @typedef {{ label: string, name: string, state: string, mode: string, seconds: number, errors: number, functions: Fn[] }} Crate
+ * @typedef {{ name: string, compilerName: string, location: any, status: string, note?: string, goals: Goal[], facts: string[] }} Fn
+ * @typedef {{ root: string, label: string, name: string, state: string, mode: string, seconds: number, errors: number, functions: Fn[] }} Crate
  */
 
 /** A term as the code has it: `self.cents`, for the compiler's `known.args.self.cents`. */
@@ -41,7 +41,9 @@ function sentence(text) {
 function rows(crates) {
   const list = [...crates];
   if (list.length === 1) return functionRows(list[0]);
-  return list.map((c) => ({ kind: "crate", label: c.name, description: summary(c), tooltip: c.label, children: functionRows(c), expanded: true }));
+  const twice = (c) => list.some((d) => d !== c && d.name === c.name);
+  const folder = (c) => (twice(c) ? ` · ${c.root}` : "");
+  return list.map((c) => ({ kind: "crate", label: c.name, description: summary(c) + folder(c), tooltip: `${c.label} in ${c.root}`, children: functionRows(c), expanded: true }));
 }
 
 /** @param {Crate} crate */
@@ -51,6 +53,7 @@ function summary(crate) {
   if (open) return `${plural(open, "goal")} open (${how})`;
   if (crate.errors) return `${plural(crate.errors, "error")}: see Problems`;
   if (crate.state === "partly") return "not all proved yet";
+  if (crate.state === "changed") return "changed since its proof";
   if (crate.state === "built") return "built, not proved";
   if (crate.state === "error") return "the check failed: see the output";
   return `proved (${how})`;
@@ -61,6 +64,7 @@ function functionRows(crate) {
   const open = crate.functions.filter((f) => f.status === "open");
   const proved = crate.functions.filter((f) => f.status === "proved");
   const changed = crate.functions.filter((f) => f.status === "changed");
+  const unchecked = crate.functions.filter((f) => f.status === "unchecked");
   const out = open.map((f) => ({
     kind: "open",
     label: f.name,
@@ -80,7 +84,7 @@ function functionRows(crate) {
       kind: "changed",
       label: "Changed since their proof",
       description: String(changed.length),
-      tooltip: "Their text, or a contract, a type or a proof of the crate that they may rest on, is not the one that was proved.",
+      tooltip: "A file that their proofs rest on is not what it was: in this crate or in one below it, saved or not.",
       expanded: false,
       children: changed.map((f) => ({ kind: "stale", label: f.name, location: f.location, fn: f, children: [] })),
     });
@@ -92,6 +96,16 @@ function functionRows(crate) {
       description: String(proved.length),
       expanded: open.length === 0,
       children: proved.map((f) => ({ kind: "proved", label: f.name, location: f.location, fn: f, children: [] })),
+    });
+  }
+  if (unchecked.length) {
+    out.push({
+      kind: "unchecked",
+      label: "Not checked",
+      description: String(unchecked.length),
+      tooltip: "The last check says nothing of these.",
+      expanded: false,
+      children: unchecked.map((f) => ({ kind: "unchecked", label: f.name, description: f.note, tooltip: f.note, location: f.location, children: [] })),
     });
   }
   return out;
@@ -120,6 +134,7 @@ const ICONS = {
   group: ["pass-filled", "testing.iconPassed"],
   changed: ["history", "editorWarning.foreground"],
   stale: ["history"],
+  unchecked: ["circle-slash"],
   crate: ["package"],
   goal: ["target", "testing.iconFailed"],
   statement: ["symbol-operator"],
@@ -141,12 +156,19 @@ class GoalsPanel {
 
   /** @param {Crate} crate */
   take(crate) {
-    this.crates.delete(crate.label);
-    // The crate that was checked last comes first.
-    this.crates = new Map([[crate.label, crate], ...this.crates]);
+    // Two folders, such as two worktrees, can have crates with the same label.
+    const key = `${crate.root}\n${crate.label}`;
+    // One that only changed keeps its place; the crate that was checked last comes first.
+    if (crate.state === "gone") this.crates.delete(key);
+    else if (crate.state === "changed" && this.crates.has(key)) this.crates.set(key, crate);
+    else {
+      this.crates.delete(key);
+      this.crates = new Map([[key, crate], ...this.crates]);
+    }
+    crate = this.crates.values().next().value;
     const open = [...this.crates.values()].reduce((n, c) => n + c.functions.reduce((m, f) => m + f.goals.length, 0), 0);
     this.view.badge = open ? { value: open, tooltip: `${plural(open, "open goal")}` } : undefined;
-    this.view.description = this.crates.size === 1 ? `${crate.name}: ${summary(crate)}` : undefined;
+    this.view.description = crate && this.crates.size === 1 ? `${crate.name}: ${summary(crate)}` : undefined;
     this.changed.fire(undefined);
   }
 

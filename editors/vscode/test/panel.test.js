@@ -17,6 +17,7 @@ const goal = {
   location: at(17),
 };
 const crate = {
+  root: "/work/bank",
   label: "//bank:bank",
   name: "bank",
   state: "failed",
@@ -50,6 +51,14 @@ test("a function that changed since its proof is not under the proved ones", () 
   const stale = { ...crate, state: "partly", functions: [{ ...crate.functions[1], status: "changed" }, { ...crate.functions[1], name: "tax" }] };
   assert.deepEqual(rows([stale]).map((r) => [r.label, r.description, r.children[0].label]), [["Changed since their proof", "1", "fee"], ["Proved in a trial", "1", "tax"]]);
   assert.equal(summary(stale), "not all proved yet");
+});
+
+test("what the check says nothing of has a group of its own, with why", () => {
+  const f = { ...crate.functions[1], status: "unchecked", note: "its `cfg` leaves it out of `bank`" };
+  const [proved, unchecked] = rows([{ ...crate, state: "proved", functions: [crate.functions[1], f] }]);
+  assert.deepEqual([proved.label, proved.description], ["Proved in a trial", "1"]);
+  assert.deepEqual([unchecked.label, unchecked.description, unchecked.expanded, unchecked.children[0].description], ["Not checked", "1", false, f.note]);
+  assert.equal(unchecked.children[0].fn, undefined, "there is nothing to run for it");
 });
 
 test("what the panel says of a crate", () => {
@@ -103,8 +112,19 @@ test("tree items jump, carry the menu's context, and count in the badge", () => 
   const item = panel.getTreeItem(open.children[0]);
   assert.deepEqual(item.command.arguments, [goal.location]);
   assert.match(item.tooltip.value, /goal `overflow_add-result`[^]*```antt/);
+  // The same label in another folder is another crate, and one can go.
+  const other = { ...crate, root: "/work/bank-2" };
+  panel.take(other);
+  assert.equal(view.badge.value, 2);
+  assert.deepEqual(panel.getChildren().map((r) => r.description), ["1 goal open (trial, 1.2 s) · /work/bank-2", "1 goal open (trial, 1.2 s) · /work/bank"]);
+  panel.take({ ...crate, state: "changed" });
+  assert.match(panel.getChildren()[0].description, /bank-2$/, "an edit doesn't move a crate to the top");
+  panel.take({ ...other, state: "gone", functions: [] });
+  assert.equal(view.badge.value, 1);
   panel.take({ ...crate, functions: [crate.functions[1]], state: "proved" });
   assert.equal(view.badge, undefined);
+  panel.take({ ...crate, state: "gone", functions: [] });
+  assert.deepEqual([panel.getChildren(), view.description], [[], undefined]);
 });
 
 test("finds programs with no shell, on each system", () => {

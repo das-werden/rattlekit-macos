@@ -69,6 +69,8 @@ try {
   await win.locator(".monaco-editor .view-lines").click();
   await command(win, "Rattle: Prove this crate now");
   await win.waitForSelector(".pane-body .monaco-list-row >> text=Known facts", { timeout: 60_000 });
+  // The second check, of the functions with no open goal.
+  await win.waitForSelector(".pane-body .monaco-list-row >> text=Proved in a trial", { timeout: 60_000 });
   // The side bar, wide enough for a statement.
   const sash = await win.locator(".part.sidebar").boundingBox();
   await win.mouse.move(sash.x + sash.width, 500);

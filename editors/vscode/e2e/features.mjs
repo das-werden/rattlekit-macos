@@ -48,18 +48,21 @@ async function prove() {
     await win.keyboard.press("Control+S");
     await command(win, "Rattle: Prove this crate now");
     const all = await until("goals in the panel", async () => {
+      // The goals come first, and a second later what the rest of the crate got.
       const r = await rows(win);
-      return r.some((t) => t.startsWith("Account::add")) && r;
+      return r.some((t) => t.startsWith("Account::add")) && r.some((t) => /^Proved in a trial/.test(t)) && r;
     });
     log("panel:", all);
     assert.ok(all.some((t) => t.startsWith("deposit") && t.includes("1 goal")));
     assert.ok(all.some((t) => t.includes("(self.cents + amount) < (2 ^ 32)")));
     assert.ok(all.some((t) => t.includes("Fails at self.cents = 4294967295, amount = 1")));
-    assert.ok(all.some((t) => /^Proved in a trial ?2/.test(t)));
+    assert.ok(all.some((t) => /^Proved in a trial ?2/.test(t)), String(all));
+    // `raw` is in the rule's `unproved` list.
+    assert.ok(all.some((t) => /^Not checked ?1/.test(t)), String(all));
     // The lines above functions: a method with an open goal is not proved.
     const lenses = await until("lenses", async () => {
       const l = await win.locator(".codelens-decoration").allInnerTexts();
-      return l.some((t) => t.includes("✗")) && l.map((t) => t.trim());
+      return l.some((t) => t.includes("✗")) && l.some((t) => t.includes("✓")) && l.map((t) => t.trim());
     });
     assert.deepEqual(lenses, ["✗ 1 goal not proved", "✗ 1 goal not proved", "✓ proved (trial)", "✓ proved (trial)"]);
     log("lenses:", lenses);
@@ -72,14 +75,21 @@ async function prove() {
     await win.keyboard.type("    requires fits { balance + amount < 2 ^ 32 }");
     await win.keyboard.press("Escape");
     await win.keyboard.press("Enter");
+    // Nothing is saved, and "proved" is gone already: the text is not the one that was proved.
+    const edited = await until("proofs taken back", async () => {
+      const l = (await win.locator(".codelens-decoration").allInnerTexts()).map((t) => t.trim());
+      return !l.some((t) => t.includes("✓")) && l.some((t) => t.includes("changed since its proof")) && l;
+    });
+    log("after an edit:", edited);
     const row = win.locator(".pane-body .monaco-list-row", { hasText: /^deposit/ });
     await row.hover();
     await row.locator('[aria-label^="Prove this function"]').click();
     const after = await until("deposit proved", async () => {
       const r = await rows(win);
-      return !r.some((t) => t.startsWith("deposit") && t.includes("goal")) && r;
+      return !r.some((t) => t.startsWith("deposit") && t.includes("goal")) && r.some((t) => /^Proved in a trial ?1/.test(t)) && r;
     });
     assert.ok(after.some((t) => t.startsWith("Account::add")), String(after));
+    assert.ok(after.some((t) => /^Changed since their proof ?2/.test(t)), String(after));
     assert.ok((await win.locator(".statusbar").innerText()).includes("1 goal open"));
     assert.deepEqual(await popups(win), []);
     log("proved one function again; the other's goal stays");
