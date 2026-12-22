@@ -148,6 +148,14 @@ fn path_of(uri: &Url) -> Option<PathBuf> {
     Some(project::canonical(&uri.to_file_path().ok()?))
 }
 
+/// Removes a copy that a check worked on, and the folder that held it once it is empty.
+fn remove_copy(dir: &Path) {
+    let _ = std::fs::remove_dir_all(dir);
+    if let Some(holder) = dir.parent() {
+        let _ = std::fs::remove_dir(holder);
+    }
+}
+
 /// Whether this is a Rattle source. rattle-ls also opens `.antt` files, but only for `\name` input
 /// and to prove again when one is saved: `antt lsp` serves the rest.
 fn is_source(path: &Path) -> bool {
@@ -640,12 +648,12 @@ impl Backend {
             }
         }
         let Ok(root_rel) = krate.root_file.strip_prefix(&src) else {
-            let _ = std::fs::remove_dir_all(&dir);
+            remove_copy(&dir);
             return;
         };
         let cmd = fast.command(&krate, &copy_src.join(root_rel), &dir.join("out"));
         let output = run(&cmd, config.niceness, 120).await;
-        let _ = std::fs::remove_dir_all(&dir);
+        remove_copy(&dir);
         let Ok((text, _)) = output else { return };
         let report = compiler::parse(&text);
         let map = diagnostics::path_mapper(krate.module_root.clone(), Some((copy_src.clone(), src.clone())));
@@ -843,7 +851,7 @@ impl Backend {
         let cmd = project::Command { program: program.display().to_string(), args: vec![copy.display().to_string()], cwd: dir.clone() };
         let done = run(&cmd, 0, 30).await;
         let formatted = std::fs::read_to_string(&copy);
-        let _ = std::fs::remove_dir_all(&dir);
+        remove_copy(&dir);
         let (said, ok) = done.map_err(|e| format!("could not run {}: {e}", program.display()))?;
         if !ok {
             return Err(said.trim().replace(&copy.display().to_string(), &path.display().to_string()));
