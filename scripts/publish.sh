@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
-# Builds the VS Code extension for linux-x64 and publishes it to the VS Code Marketplace and to
-# Open VSX. The tokens come from NordPass at run time through `np run`, which puts each one in the
+# Builds the VS Code extension for every platform (scripts/build-all.sh) and publishes each package
+# to the VS Code Marketplace and to Open VSX. The tokens come from NordPass at run time through `np run`, which puts each one in the
 # environment of one publishing command only (VSCE_PAT, OVSX_PAT): never in argv, never printed,
 # never in this shell.
 #
 #   scripts/publish.sh                      build from a clean tree, check, publish to both stores
-#   scripts/publish.sh --package-only       build and check the .vsix; touch no store and no vault
+#   scripts/publish.sh --package-only       build and check every .vsix; touch no store and no vault
 #   scripts/publish.sh --only vsce|ovsx     publish to one store
-#   scripts/publish.sh --vsix PATH          publish this exact file (no build), as on a retry
+#   scripts/publish.sh --vsix PATH ..       publish these exact files (no build), as on a retry:
+#                                           --vsix dist/a.vsix --vsix dist/b.vsix. A package that a
+#                                           store already has is skipped, so a retry can name all.
 #   scripts/publish.sh --require-tag        also require a tag v<version> on HEAD
 #
 # NordPass items (override with env): "VS Code Marketplace PAT (rattlekit)" and
@@ -26,7 +28,7 @@ die() { echo "error: $*" >&2; exit 1; }
 
 package_only=false
 only=""
-vsix=""
+vsixes=()
 require_tag=false
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -38,7 +40,7 @@ while [ $# -gt 0 ]; do
       ;;
     --vsix)
       [ $# -ge 2 ] || die "--vsix needs a path"
-      vsix=$(realpath -e -- "$2") || die "no such file: $2"
+      vsixes+=("$(realpath -e -- "$2")") || die "no such file: $2"
       shift
       ;;
     --require-tag) require_tag=true ;;
@@ -55,24 +57,16 @@ if $require_tag; then
   git -C "$root" tag --points-at HEAD | grep -qx "v$version" || die "HEAD has no tag v$version"
 fi
 
-if [ -z "$vsix" ]; then
+if [ ${#vsixes[@]} -eq 0 ]; then
   # Build only from committed sources, so that what is published is what the history has.
   [ -z "$(git -C "$root" status --porcelain)" ] || die "the git tree has uncommitted changes; commit or stash them first"
-
-  echo "==> building rattle-ls (static, x86_64-unknown-linux-musl)"
-  (cd "$root" && cargo build --release --locked --target x86_64-unknown-linux-musl -p rattle-ls)
-  mkdir -p "$ext/server"
-  cp "$root/target/x86_64-unknown-linux-musl/release/rattle-ls" "$ext/server/rattle-ls"
-
-  echo "==> packaging"
-  # No install scripts: the build needs none (esbuild ships its binary as a package).
-  (cd "$ext" && npm ci --ignore-scripts --no-audit --no-fund && npm test && rm -f ./*.vsix && ./node_modules/.bin/vsce package --target linux-x64)
-  vsix=$(ls "$ext"/*.vsix)
+  "$root/scripts/build-all.sh"
+  vsixes=("$root"/dist/*.vsix)
 fi
-node "$root/scripts/check-vsix.mjs" "$vsix"
+for vsix in "${vsixes[@]}"; do node "$root/scripts/check-vsix.mjs" "$vsix"; done
 
 if $package_only; then
-  echo "==> package only: $vsix"
+  printf '==> package only: %s\n' "${vsixes[@]}"
   exit 0
 fi
 
@@ -141,12 +135,15 @@ publish_with() {
   [ "$rc" = 0 ] || die "publishing with $var failed (status ${rc:-unknown: the command did not run})"
 }
 
-if $want_vsce; then
-  echo "==> publishing $vsix to the VS Code Marketplace"
-  (cd "$ext" && publish_with VSCE_PAT "$VSCE_ITEM" "$VSCE" publish --packagePath "$vsix" --skip-duplicate)
-fi
-if $want_ovsx; then
-  echo "==> publishing $vsix to Open VSX"
-  (cd "$ext" && publish_with OVSX_PAT "$OVSX_ITEM" env -u OVSX_REGISTRY_URL "$OVSX" publish "$vsix" --skip-duplicate)
-fi
+# One package at a time, so that a failure says which one. Run it again to publish the rest.
+for vsix in "${vsixes[@]}"; do
+  if $want_vsce; then
+    echo "==> publishing $vsix to the VS Code Marketplace"
+    (cd "$ext" && publish_with VSCE_PAT "$VSCE_ITEM" "$VSCE" publish --packagePath "$vsix" --skip-duplicate)
+  fi
+  if $want_ovsx; then
+    echo "==> publishing $vsix to Open VSX"
+    (cd "$ext" && publish_with OVSX_PAT "$OVSX_ITEM" env -u OVSX_REGISTRY_URL "$OVSX" publish "$vsix" --skip-duplicate)
+  fi
+done
 echo "==> done"

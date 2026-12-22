@@ -7,3 +7,5 @@ node_modules/
 /tree-sitter-rattle/*.so
 /editors/zed/target/
 /editors/vscode/syntaxes/
+/dist
+/editors/vscode/THIRD_PARTY_LICENSES.txt

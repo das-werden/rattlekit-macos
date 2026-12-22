@@ -1,0 +1,63 @@
+{
+  "proofs/Lib.antt": {
+    "prefix": "proofs",
+    "body": [
+      "from RattleGenerated.Prelude use ThisTarget",
+      "mod proofs ⦃this_target : ThisTarget⦄ where",
+      "",
+      "pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic",
+      "$0"
+    ],
+    "description": "The first lines of proofs/Lib.antt, with the default tactic"
+  },
+  "proofs/Invariants.antt": {
+    "prefix": "invariants",
+    "body": [
+      "from RattleGenerated.Prelude use ThisTarget",
+      "mod invariants ⦃this_target : ThisTarget⦄ where",
+      "",
+      "from Rattle.${1:crate_name}.crate.given use ${2:search}-given",
+      "from RattleGenerated.Prelude use length, ℕ, ◌-◌, ◌≤◌",
+      "",
+      "abbrev pub ${2:search} {𝓁} : ${2:search}-given {𝓁, _}",
+      "${2:search} = record {",
+      "  loop-${3:low} = λ now. ${4:now.low ≤ now.high};",
+      "  loop-${3:low}-measure = λ now. ${5:now.high - now.low};",
+      "}",
+      "$0"
+    ],
+    "description": "A loop's invariant, and the measure that shows it ends"
+  },
+  "Answer to a goal": {
+    "prefix": "answer",
+    "body": [
+      "from Rattle.${1:crate_name}.crate.needs use ${2:function}-${3:returns}-goal",
+      "",
+      "pub ${2:function}-${3:returns} {𝓁} : ${2:function}-${3:returns}-goal {𝓁}",
+      "${2:function}-${3:returns} known = ${0:grind_qf}"
+    ],
+    "description": "A proof of one goal, by its name in the compiler's message"
+  },
+  "Specification": {
+    "prefix": "spec",
+    "body": [
+      "abbrev pub ${1:larger} : ${2:ℕ → ℕ → ℕ}",
+      "${1:larger} ${3:x y} = ${0:cond (ltb x y) y x}"
+    ],
+    "description": "A definition that a contract can name as specs.larger"
+  },
+  "Imports": {
+    "prefix": "imports",
+    "body": [
+      "from Prim.Native.Nat use suc, zero",
+      "from RattleGenerated.Prelude use",
+      "    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, drop, eqb, false, inl, inr, leb, length,",
+      "    ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌>◌, ◌^◌,",
+      "    ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≥◌, ◌⊎◌",
+      "from native.List use elements, get_elem?, get_or, lengths, replicate, set",
+      "from std.Path use ap, subst, sym, ◌∙◌",
+      "$0"
+    ],
+    "description": "The usual names, which an AnTT file has to import"
+  }
+}

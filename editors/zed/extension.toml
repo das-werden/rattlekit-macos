@@ -1,6 +1,6 @@
 id = "rattle"
 name = "Rattle (unofficial)"
-version = "0.1.0"
+version = "0.2.0"
 schema_version = 1
 authors = ["rattlekit contributors"]
 description = "Unofficial support for Anthropic's Rattle: proof goals from the compiler as diagnostics, contracts on hover."
@@ -14,14 +14,15 @@ languages = ["Rattle"]
 name = "antt lsp"
 languages = ["AnTT"]
 
-# The grammars are in rattlekit's repository. For a dev extension from a local clone, set
-# repository = "file:///path/to/rattlekit" and rev = the output of `git rev-parse HEAD` there.
+# The grammars are in rattlekit's repository. Zed checks `rev` out of a fresh clone, so it has to be
+# a commit: `HEAD` fails there. To try a change to a grammar, set repository to your clone's
+# "file:///path/to/rattlekit" and rev to a commit of it.
 [grammars.rattle]
 repository = "https://github.com/ohernandezdev/rattlekit"
-rev = "HEAD"
+rev = "be30e9cefd63a820aef61bcf3cb34bd2c3cec5b4"
 path = "tree-sitter-rattle"
 
 [grammars.antt]
 repository = "https://github.com/ohernandezdev/rattlekit"
-rev = "HEAD"
+rev = "be30e9cefd63a820aef61bcf3cb34bd2c3cec5b4"
 path = "tree-sitter-antt"

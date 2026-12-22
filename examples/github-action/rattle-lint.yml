@@ -18,14 +18,23 @@ permissions:
   contents: read
   security-events: write # upload-sarif
 
+env:
+  RATTLEKIT: 0.2.0
+
 jobs:
   static:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
       - name: Install rattle-lint
-        run: cargo install --locked --git https://github.com/ohernandezdev/rattlekit rattle-lint
+        run: |
+          file=rattlekit-$RATTLEKIT-x86_64-unknown-linux-musl.tar.gz
+          url=https://github.com/ohernandezdev/rattlekit/releases/download/v$RATTLEKIT
+          cd "$RUNNER_TEMP"
+          curl -fsSL -O "$url/$file" -O "$url/SHA256SUMS"
+          sha256sum --check --ignore-missing SHA256SUMS
+          tar xzf "$file" --strip-components=1
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
       - name: Lint
         # Findings go to code scanning; --fail-on never keeps the upload step running.
         run: rattle-lint --format sarif --output rattle-lint.sarif --fail-on never .
@@ -41,7 +50,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install rattle-lint
-        run: cargo install --locked --git https://github.com/ohernandezdev/rattlekit rattle-lint
+        run: |
+          file=rattlekit-$RATTLEKIT-x86_64-unknown-linux-musl.tar.gz
+          url=https://github.com/ohernandezdev/rattlekit/releases/download/v$RATTLEKIT
+          cd "$RUNNER_TEMP"
+          curl -fsSL -O "$url/$file" -O "$url/SHA256SUMS"
+          sha256sum --check --ignore-missing SHA256SUMS
+          tar xzf "$file" --strip-components=1
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
       - name: Prove
         # Keep the log even when the build fails: that is where the open goals are.
         run: bazel build --color=no //... 2>&1 | tee proof.log || true

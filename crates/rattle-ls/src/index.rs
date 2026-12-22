@@ -5,10 +5,20 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use rattlekit_core::outline::{self, Item, ItemKind, Outline};
+use rattlekit_core::stdlib::{self, Modules};
 
 pub struct Parsed {
     pub text: String,
     pub outline: Outline,
+}
+
+impl Parsed {
+    fn new(text: String) -> Parsed {
+        // The parser takes any text, and a test feeds it half-typed ones. If it has a fault all the
+        // same, that costs this file its outline until the next edit, and not the whole server.
+        let outline = std::panic::catch_unwind(|| outline::parse(&text)).unwrap_or_default();
+        Parsed { outline, text }
+    }
 }
 
 /// An item found by name, with where it is.
@@ -22,8 +32,9 @@ pub struct Found<'a> {
 #[derive(Default)]
 pub struct Index {
     files: HashMap<PathBuf, (Option<SystemTime>, Parsed)>,
-    /// Library source files, found once per Rattle root.
-    library: HashMap<PathBuf, Vec<PathBuf>>,
+    /// Library source files, found once per Rattle root; under no root, those of the snapshot.
+    library: HashMap<Option<PathBuf>, Vec<PathBuf>>,
+    modules: HashMap<Option<PathBuf>, Modules>,
 }
 
 fn mtime(path: &Path) -> Option<SystemTime> {
@@ -33,20 +44,27 @@ fn mtime(path: &Path) -> Option<SystemTime> {
 impl Index {
     /// Parses a file from disk, unless an editor's text is given.
     pub fn load(&mut self, path: &Path, open_text: Option<&str>) -> Option<&Parsed> {
+        if stdlib::is_snapshot(path) {
+            return self.files.get(path).map(|(_, p)| p);
+        }
         if let Some(text) = open_text {
             let stale = self.files.get(path).map_or(true, |(_, p)| p.text != text);
             if stale {
-                self.files.insert(path.to_path_buf(), (None, Parsed { text: text.to_string(), outline: outline::parse(text) }));
+                self.files.insert(path.to_path_buf(), (None, Parsed::new(text.to_string())));
             }
         } else {
             let m = mtime(path);
             let stale = self.files.get(path).map_or(true, |(t, _)| t.is_none() || *t != m);
             if stale {
                 let text = std::fs::read_to_string(path).ok()?;
-                let outline = outline::parse(&text);
-                self.files.insert(path.to_path_buf(), (m, Parsed { text, outline }));
+                self.files.insert(path.to_path_buf(), (m, Parsed::new(text)));
             }
         }
+        self.files.get(path).map(|(_, p)| p)
+    }
+
+    /// A file that is already loaded.
+    pub fn peek(&self, path: &Path) -> Option<&Parsed> {
         self.files.get(path).map(|(_, p)| p)
     }
 
@@ -56,11 +74,21 @@ impl Index {
         }
     }
 
-    pub fn library_files(&mut self, rattle_root: &Path) -> Vec<PathBuf> {
-        if let Some(files) = self.library.get(rattle_root) {
+    /// The files of Rattle's standard library: those of a checkout or, with none, the snapshot's.
+    pub fn library_files(&mut self, rattle_root: Option<&Path>) -> Vec<PathBuf> {
+        let key = rattle_root.map(|r| r.to_path_buf());
+        if let Some(files) = self.library.get(&key) {
             return files.clone();
         }
         let mut out = Vec::new();
+        let Some(rattle_root) = rattle_root else {
+            for (path, text) in stdlib::snapshot_files() {
+                self.files.insert(path.clone(), (None, Parsed::new(text.to_string())));
+                out.push(path);
+            }
+            self.library.insert(None, out.clone());
+            return out;
+        };
         for c in rattlekit_core::project::STD_CRATES {
             let mut stack = vec![rattle_root.join("library").join(c).join("src")];
             while let Some(dir) = stack.pop() {
@@ -79,8 +107,27 @@ impl Index {
             }
         }
         out.sort();
-        self.library.insert(rattle_root.to_path_buf(), out.clone());
+        self.library.insert(key, out.clone());
         out
+    }
+
+    /// What each module of the library exports.
+    pub fn library_modules(&mut self, rattle_root: Option<&Path>) -> &Modules {
+        let key = rattle_root.map(|r| r.to_path_buf());
+        if !self.modules.contains_key(&key) {
+            let files = self.library_files(rattle_root);
+            for f in &files {
+                self.load(f, None);
+            }
+            let modules = Modules::build(files.iter().filter_map(|f| Some((f.as_path(), &self.files.get(f)?.1.outline))));
+            self.modules.insert(key.clone(), modules);
+        }
+        &self.modules[&key]
+    }
+
+    /// Files that are already loaded.
+    pub fn loaded<'a>(&'a self, files: &'a [PathBuf]) -> impl Iterator<Item = (&'a PathBuf, &'a Parsed)> {
+        files.iter().filter_map(|f| Some((f, &self.files.get(f)?.1)))
     }
 
     /// Items named `name` in these files, in order.

@@ -15,6 +15,18 @@ It includes or adapts the following work by Anthropic PBC, under the Apache Lice
 - tree-sitter-antt/: AnTT's tree-sitter grammar (antt/editors/tree-sitter) with words.json, which
   tree-sitter-rattle injects into contracts; and the AnTT rules in tree-sitter-rattle/src/scanner.c.
 - tests/fixtures/sorted_search follows the templates in Rattle's skills/rattle/SKILL.md.
+- crates/rattlekit-core/data/std.rt (inside rattle-ls): the public signatures, contracts and first
+  paragraphs of documentation of Rattle's standard library (rattle/library) at commit 3237c1496,
+  without bodies or private items. Rattle ported some of those files from the work below, which is
+  licensed under Apache-2.0 or MIT, and used here under the Apache License 2.0; the line above each
+  file's part of std.rt says which. Rattle's own NOTICE has the full account.
+    rust: Rust's standard library, Copyright (c) The Rust Project Contributors
+    hashbrown, Copyright (c) 2016 Amanieu d'Antras
+    equivalent, Copyright (c) 2016--2023
+    bstr, Copyright (c) 2018-2019 Andrew Gallant
+    wyhash, Copyright (C) 2019-2025 Diego Barrios Romero
+    once_cell (https://github.com/matklad/once_cell)
+    allocator-api2 (https://github.com/zakarumych/allocator-api2)
 - Goal names, clause keywords and the lint rules' descriptions follow Rattle's documentation
   (rattle/docs/GUIDE.md, REFERENCE.md, THREAT_MODEL.md and
   rattle/compiler/proving/derivation/README.md).
@@ -22,8 +34,9 @@ It includes or adapts the following work by Anthropic PBC, under the Apache Lice
 Rattle's own NOTICE (rattle/NOTICE) and AnTT's (antt/NOTICE.md) list the third-party work that
 those projects build on; rattlekit redistributes none of it beyond the files named above.
 
-Third-party libraries that the binaries and the VS Code extension link or bundle keep their own
-licenses: tower-lsp, tokio, serde, serde_json (MIT or Apache-2.0); vscode-languageclient (MIT).
+The third-party libraries inside the programs and the VS Code extension keep their own licenses, all
+of which are in THIRD_PARTY_LICENSES.txt. Among them are tokio (MIT), tower-lsp, serde and serde_json
+(MIT or Apache-2.0), ICU4X (Unicode-3.0) and vscode-languageclient (MIT).
 
 tree-sitter-rattle extends tree-sitter-rust v0.24.0 (https://github.com/tree-sitter/tree-sitter-rust,
 MIT, Copyright (c) 2017 Maxim Sokolov): its grammar is vendored unchanged in

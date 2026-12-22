@@ -3,10 +3,19 @@
 //! - On save, it runs the crate's proof check (`bazel run //pkg:name.dev` by default) and shows each
 //!   open goal on the code that made it, with the goal's statement.
 //! - As you type, it runs `rattle build --unproved` on a copy of the crate, for syntax and type errors.
-//! - Hover shows a function's contract; it also has an outline, go-to-definition and per-function
-//!   code lenses that say whether the last check proved it.
+//! - Hover shows a function's contract; it also has completions, signature help, an outline,
+//!   go-to-definition and per-function code lenses that say whether the last check proved it.
+//! - It formats a file with Rattle's own formatter.
+//! - `rattle/goals` tells a client the open goals of each function, for a panel.
 
+mod check;
+mod complete;
+mod config;
+mod cursor;
 mod index;
+mod process;
+mod proofs;
+mod scratch;
 mod server;
 mod text;
 
@@ -26,8 +35,12 @@ async fn main() {
         );
         return;
     }
+    scratch::sweep();
     let stdin = tokio::io::stdin();
     let stdout = tokio::io::stdout();
-    let (service, socket) = LspService::build(server::Backend::new).custom_method("rattle/prove", server::Backend::prove_request).finish();
+    let (service, socket) = LspService::build(server::Backend::new)
+        .custom_method("rattle/prove", server::Backend::prove_request)
+        .custom_method("rattle/sign", server::Backend::sign_request)
+        .finish();
     Server::new(stdin, stdout, socket).serve(service).await;
 }

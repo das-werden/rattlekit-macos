@@ -430,7 +430,7 @@ dependencies = [
 
 [[package]]
 name = "rattle-lint"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "rattlekit-core",
  "serde",
@@ -439,8 +439,9 @@ dependencies = [
 
 [[package]]
 name = "rattle-ls"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
+ "libc",
  "rattlekit-core",
  "serde",
  "serde_json",
@@ -450,9 +451,10 @@ dependencies = [
 
 [[package]]
 name = "rattlekit-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
+ "serde_json",
 ]
 
 [[package]]

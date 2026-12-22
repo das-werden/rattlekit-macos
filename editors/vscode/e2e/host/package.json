@@ -1,0 +1,8 @@
+{
+  "name": "rattle-host-check",
+  "publisher": "rattlekit",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Carries host/check.js into VS Code's extension host. Never published.",
+  "engines": { "vscode": "^1.82.0" }
+}

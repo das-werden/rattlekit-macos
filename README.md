@@ -10,7 +10,8 @@ Rattle came out on 2026-12-17 as a research preview with a compiler, a formatter
 checker, but no editor support for `.rt` files. rattlekit adds it:
 
 - **rattle-ls**, a language server: the compiler's open proof goals as errors on the code that made
-  them, syntax and type errors as you type, contracts on hover, outline, go to definition, and a
+  them, syntax and type errors as you type, completions, signature help and hover with contracts,
+  `\to` input for `→`, outline, go to definition, formatting with Rattle's own formatter, and a
   "proved / not proved" code lens per function.
 - **tree-sitter-rattle**, a tree-sitter grammar that extends tree-sitter-rust with contracts, ghosts,
   levels, pins and `asm fn`, and injects AnTT's own grammar into contracts. It parses 99.79% of the
@@ -19,8 +20,27 @@ checker, but no editor support for `.rt` files. rattlekit adds it:
 - **rattle-lint**, a linter: unproved goals from the real compiler, contracts that mislead (from
   Rattle's threat model), `unsafe` without a contract, foreign axioms, builds that skip proofs.
   Human, JSON and SARIF output, and a GitHub Action.
-- **Editor packages**: VS Code (and VS Code forks via Open VSX), Neovim, Helix, Emacs, Zed and
-  JetBrains IDEs.
+- **Editor packages**: VS Code (and VS Code forks via Open VSX) with a panel of open goals, Neovim,
+  Helix, Emacs, Zed and JetBrains IDEs.
+
+![VS Code: the Goals panel lists each open goal under its function, with the values that break it](docs/media/vscode-goals-panel.png)
+
+## What works where
+
+Rattle's compiler and prover run only on x86-64 Linux. What needs neither works on every system,
+with nothing else to install.
+
+| | x86-64 Linux | ARM64 Linux | macOS | Windows |
+|---|---|---|---|---|
+| Highlighting, snippets, `\name` input | ✓ | ✓ | ✓ | ✓ |
+| Outline, hover, go to definition, completions, signature help | ✓ | ✓ | ✓ | ✓ |
+| rattle-lint's static rules, in the editor and on the command line | ✓ | ✓ | ✓ | ✓ |
+| Errors as you type, proofs, the Goals panel, formatting | with a Rattle checkout | from a dev container¹ or Remote SSH | from a dev container¹ or Remote SSH | from WSL, a dev container or Remote SSH |
+| How 0.2.0 was tested | VS Code, end to end, with proofs | the server's editing tests, in an emulator | not run on a Mac yet, so its packages are not published | VS Code on Windows 11 x64, without proofs |
+
+¹ An x86-64 one. In a remote window VS Code installs the x86-64 Linux package by itself.
+
+Where proofs can't run, rattle-ls says why in one message, and then only in the status bar.
 
 ![VS Code: the goal that the tactic doesn't prove, on the `return` that made it](docs/media/vscode-goal-hover.png)
 
@@ -36,9 +56,11 @@ longer holds, and rattle-ls puts that refusal on the `return`, with the goal's s
 
 | When | rattle-ls runs | You see |
 |---|---|---|
-| You save a `.rt` file | `bazel run //pkg:name.dev` (a cached proof trial, ~2 s for a small crate) or, with `proofMode = "build"`, `bazel build //pkg:name` | each goal that the tactic doesn't prove, as an error on its line, with the goal's name and statement, and the stub the compiler suggests for `proofs/` |
+| You save a `.rt` or an `.antt` file | for each crate that the file is in, `bazel run //pkg:name.dev` (a cached proof trial, ~2 s for a small crate) or, with `proofMode = "build"`, `bazel build //pkg:name` | each goal that the tactic doesn't prove, as an error on its line, with the goal's name and statement, and the stub the compiler suggests for `proofs/` |
 | You type | `rattle build --unproved` on a copy of the crate with your unsaved buffers (~70 ms) | syntax and type errors |
-| You hover | its own outline of the crate (and of Rattle's standard library) | the function's signature, clauses and marks |
+| You ask for one function (its code lens, its row in the panel) | `bazel run //pkg:name.dev -- --only FUNCTION --no-callees` | that function's goals. The others' goals stay; if you edited anything since their proof, they say so |
+| You hover, or type a name or a call | its own outline of the crate and of Rattle's standard library | the function's signature, clauses and marks; completions |
+| You format | `rattle_format`, from your Rattle checkout, on a copy | the lines that change |
 
 The compiler prints each open goal's line but not its column. rattle-ls finds the column from
 the goal's name (`returns-…` → the `return`, `in_bounds-items` → `items[..]`, `loop-low-…` → the
@@ -46,7 +68,31 @@ loop's head, `search-requires-…` → the call, `overflow_add-mid` → the expr
 and underlines the whole line when the name has no known form. See
 [`crates/rattlekit-core/src/goals.rs`](crates/rattlekit-core/src/goals.rs).
 
+### What "proved" means here
+
+A function is called proved only when all of this holds; otherwise its line says why not, or offers
+to prove it:
+
+- **This crate's own check passed**, in its own words: the trial's last line, or Bazel's record that
+  the target was built with its proofs. A dependency's messages, an exit with no message, or a
+  timeout prove nothing. When some goals are open, a second trial of only the other functions has to
+  pass before they are called proved.
+- **The compiler has that function**, in its own list of the crate's functions (`rattle mir`, with
+  the options that Bazel uses), and the file is one that the crate's `mod`s lead to, with every
+  `#[cfg]` on the way known and true. Which crates a package has, their roots and which modules are
+  `unproved` come from `bazel query` and Bazel's own command, not from reading BUILD.bazel.
+- **Nothing that the crate rests on has changed since**, on disk or in an open editor: every source
+  file that Bazel names for it (dependencies, specs, proofs, BUILD files, the rules, the compiler),
+  and the module's Bazel settings. A new comment counts too. If you undo the edit, "proved" is back.
+
+This adds about 1.2 s to each check of a small crate, with or without open goals. On 42 of Rattle's own programs, all 236 functions were called proved, as they should be.
+
+With no Rattle checkout, the standard library is a copy of its public signatures and contracts at
+Rattle commit 3237c1496 ([`std.rt`](crates/rattlekit-core/data/std.rt)), which rattle-ls carries.
+
 ## Requirements
+
+To edit, none. For proofs, type errors and formatting:
 
 - x86-64 Linux, which is all Rattle supports.
 - A Rattle checkout with the compiler built (`rattle/build/rattle`; Rattle's README explains the
@@ -56,31 +102,38 @@ and underlines the whole line when the name has no known form. See
 
 ## Install
 
-### rattle-ls
+### rattle-ls and rattle-lint
+
+Each [release](https://github.com/ohernandezdev/rattlekit/releases) has both programs for Linux (x86-64
+and ARM64, static) and Windows (x64 and ARM64). The macOS ones come once they have run on a Mac; until
+then, build them there with the `cargo install` below.
 
 ```sh
-git clone https://github.com/ohernandezdev/rattlekit && cd rattlekit
-cargo install --path crates/rattle-ls      # puts rattle-ls in ~/.cargo/bin
+# x86_64-unknown-linux-musl, aarch64-unknown-linux-musl
+target=x86_64-unknown-linux-musl
+curl -L https://github.com/ohernandezdev/rattlekit/releases/download/v0.2.0/rattlekit-0.2.0-$target.tar.gz | tar xz
+mkdir -p ~/.local/bin && mv rattlekit-0.2.0-$target/rattle-* ~/.local/bin/    # a folder on your PATH
 ```
 
-The VS Code extension bundles its own copy; every other editor needs `rattle-ls` on `PATH`.
+On Windows, take `rattlekit-0.2.0-x86_64-pc-windows-msvc.zip`. `SHA256SUMS` has the hashes.
+
+Or build them: `cargo install --git https://github.com/ohernandezdev/rattlekit rattle-ls rattle-lint`.
+
+The VS Code extension bundles its own rattle-ls; every other editor needs it on `PATH`.
 
 ### VS Code (and Cursor, VSCodium, code-server)
 
 Install **Rattle Language Support (unofficial)** from the Marketplace or Open VSX, or build it:
 
 ```sh
-cd editors/vscode && npm ci
-cargo build --release --target x86_64-unknown-linux-musl -p rattle-ls
-mkdir -p server && cp ../../target/x86_64-unknown-linux-musl/release/rattle-ls server/
-npx vsce package --target linux-x64
-code --install-extension rattle-language-support-linux-x64-0.1.3.vsix
+scripts/build-all.sh linux-x64      # or darwin-arm64, win32-x64, ..; with no argument, all eight
+code --install-extension dist/rattle-language-support-linux-x64-0.2.0.vsix
 ```
 
 Settings are under `rattle.*`: `proofMode` (`dev` or `build`), `proofOnSave`, `checkOnChange`,
-`bazel`, `compiler`, `bazelArgs`, `niceness`, `timeoutSecs`, `codeLens`, `server.path`,
-`antt.path`. The command **Rattle: Prove this crate now** runs the check without saving. If `antt`
-is on `PATH`, `.antt` files also get AnTT's own `antt lsp`.
+`lint`, `bazel`, `compiler`, `formatter`, `bazelArgs`, `niceness`, `timeoutSecs`, `codeLens`,
+`server.path`, `antt.path`. The commands **Rattle: Prove this crate now** and **Rattle: Prove this
+function** run a check at once. If `antt` is on `PATH`, `.antt` files also get AnTT's own `antt lsp`.
 
 ### Neovim (0.11+)
 
@@ -91,8 +144,8 @@ vim.opt.runtimepath:append('/path/to/rattlekit/editors/neovim')
 ```
 
 or, with lazy.nvim, `{ dir = '/path/to/rattlekit/editors/neovim' }`. It defines `rattle_ls`
-(`editors/neovim/lsp/rattle_ls.lua`) and, when `antt` is installed, `antt_lsp`. `:RattleProve` runs
-the check for the current crate.
+(`editors/neovim/lsp/rattle_ls.lua`) and, when `antt` is installed, `antt_lsp`. `:RattleProve` checks
+the current crate, and `:RattleProveFunction` the function at the cursor.
 
 For tree-sitter highlighting, build the parsers into the plugin folder once (needs the
 `tree-sitter` CLI 0.25+ and a C compiler): `editors/neovim/install-parsers.sh`. It builds
@@ -116,8 +169,7 @@ Append [`editors/helix/languages.toml`](editors/helix/languages.toml) to
 
 **zed: install dev extension** and choose `editors/zed`. It starts `rattle-ls` from `PATH` (or
 `lsp.rattle-ls.binary.path` in your settings) for `.rt`, and `antt lsp` for `.antt`, and colors
-both with tree-sitter-rattle and tree-sitter-antt. Until rattlekit's repository is public, point
-the two `[grammars]` in `extension.toml` at your clone (`file://` and its `git rev-parse HEAD`).
+both with tree-sitter-rattle and tree-sitter-antt, which Zed builds from this repository.
 
 ### JetBrains (IntelliJ, RustRover, CLion…)
 
@@ -137,6 +189,12 @@ go in `initializationOptions` (camelCase, as in VS Code without the `rattle.` pr
 grammar is [`editors/textmate/rattle.tmLanguage.json`](editors/textmate/rattle.tmLanguage.json); it
 embeds `source.antt` from [`antt.tmLanguage.json`](editors/textmate/antt.tmLanguage.json).
 
+A client can also use three things that LSP has no words for. `rattle/goals` (a notification) has the
+open goals of each function after a proof run, which VS Code's panel shows; `rattle/status` says what
+the server is doing; and the request `rattle/prove` takes `{ uri }`, `{ uri, position }` or
+`{ uri, function }` and proves the crate or that function. The types are in
+[`crates/rattle-ls/src/proofs.rs`](crates/rattle-ls/src/proofs.rs).
+
 ## rattle-lint
 
 A linter whose rules read Rattle's own structures: the compiler's report of open goals, the
@@ -145,8 +203,6 @@ contracts in `.rt` files, the `rattle_*` rules in BUILD files. Most come from Ra
 which lists contracts that the compiler accepts with no warning but that say less than they read.
 
 ```sh
-cargo install --path crates/rattle-lint
-
 rattle-lint path/to/crate                      # static rules, human output
 rattle-lint --proofs dev path/to/crate         # also run the proof check and report open goals
 rattle-lint --format sarif -o out.sarif .      # for GitHub code scanning
@@ -163,7 +219,9 @@ warning[spaceless-operator]: `n+1` is one name in AnTT, not an expression; put s
 ```
 
 Formats: `human` (default), `json`, `sarif` (2.1.0, validated against the OASIS schema). It exits
-with 1 when a finding is at least `--fail-on` (default `error`), 2 on bad usage. `--rule` and
+with 1 when a finding is at least `--fail-on` (default `error`), and with 2 on bad usage or when a
+proof check gave no answer: Bazel failed for a reason that it doesn't know, no crate was found, or the
+log is of such a run. That holds with `--fail-on never` too. `--rule` and
 `--disable` pick rules; `--list-rules` lists them. [`examples/github-action/rattle-lint.yml`](examples/github-action/rattle-lint.yml)
 runs it in GitHub Actions and uploads to code scanning. rattle-ls runs the static rules on open
 files too (setting `lint`).
@@ -240,8 +298,25 @@ contracts yet) and test fixtures that break rules on purpose; the clause rules
   build (`proofMode = "build"`, or `bazel build` yourself) verifies the whole program.
 - **Typing checks need the standard library built** (`bazel-bin/library/*/*.rti`, which any proved
   build of a crate leaves behind) and work for crates that depend only on it.
-- **Hover and go to definition are syntactic.** They match names, not types, so a method call may
-  offer several candidates.
+- **Hover, completions and go to definition are syntactic.** They know a variable's type only when
+  its declaration shows it, so a method call may offer several candidates.
+- **One function's check takes the others' contracts as they are**, and also covers functions whose
+  names start the same, since the compiler takes a prefix.
+- **"Proved" is given sparingly.** Any edit, even to a comment, takes it back for the whole crate and
+  for the crates above it, until the next check. These say "not checked" although their check may have
+  passed: `#[test]` functions, in both modes; functions in a module that a macro writes, or behind a
+  `#[cfg]` or `#[cfg_attr]` that rattle-ls can't settle; methods in an `impl Type<'_>`; two functions
+  that it can't tell apart; and a
+  function whose name begins the name of one with open goals (`add`, when `add_all` has some).
+- **A `select()` as the value of `proved`** on a `rattle_binary` is not read in `proofMode = "build"`:
+  functions can say "proved" though the branch that Bazel took is `False`. `dev` mode is right.
+- **Saving two crates of one package at once** may check only the last one; the other says "changed
+  since its proof".
+- **"Proved" assumes what the crate assumes**: its axioms, and the contracts of foreign functions.
+  rattle-lint lists both.
+- **rattle-ls doesn't see everything that could change a proof.** It doesn't watch environment
+  variables, `/etc/bazel.bazelrc` or files that a `.bazelrc` imports. When another program changes a
+  file outside the folders that your editor watches, "proved" goes within about 5 seconds, not at once.
 - **Saving while a proof runs restarts it.** Rattle's threat model warns that editing during a
   build can leave a result about the earlier text; rattle-ls kills the old run first, but a
   verdict you rely on should come from a clean `bazel build`.
@@ -250,9 +325,13 @@ contracts yet) and test fixtures that break rules on purpose; the clause rules
 
 ```sh
 cargo test                                # unit tests; LSP and linter tests against a real Rattle
-cd editors/vscode && npm test             # TextMate grammar tests
+cd editors/vscode && npm test             # grammar, panel and snippet tests
+scripts/build-all.sh                      # every package and program, in dist/; publishes nothing
 cd tree-sitter-rattle && tree-sitter test # grammar corpus tests
-cd editors/vscode/e2e && npm ci && xvfb-run -a -s "-screen 0 3840x2400x24" env SCALE=2 node run.mjs
+cd editors/vscode/e2e && npm ci           # then, in real VS Code, from the .vsix in dist/:
+xvfb-run -a -s "-screen 0 3840x2400x24" env SCALE=2 node run.mjs     # squiggles and hovers
+xvfb-run -a -s "-screen 0 1920x1200x24" node features.mjs            # panel, completions, messages
+node host.mjs --vsix FILE.vsix            # what needs no Rattle, on Linux, macOS or Windows
 ```
 
 The LSP tests and the VS Code end-to-end test need a bootstrapped Rattle at `RATTLE_SRC` (default
@@ -267,4 +346,6 @@ The logo was made with OpenAI's image model for this project; its master is
 
 Rattle and AnTT are by Anthropic PBC under the Apache License 2.0. rattlekit is Apache-2.0 too;
 see [LICENSE](LICENSE) and [NOTICE](NOTICE) for the parts that it copies or ports from Rattle and
-AnTT.
+AnTT. The programs and the VS Code package contain other projects' code: their licenses are in
+[THIRD_PARTY_LICENSES.txt](THIRD_PARTY_LICENSES.txt), which `scripts/licenses.mjs` writes and each
+download includes.

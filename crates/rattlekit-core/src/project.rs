@@ -4,7 +4,9 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
-use crate::outline::Span;
+use crate::outline::{self, Span};
+use crate::modules::{self, Conditions};
+use crate::starlark::{self, Value};
 
 /// A `rattle_*` rule call in a BUILD file.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
@@ -21,12 +23,30 @@ pub struct Rule {
     pub axioms: Vec<String>,
     pub deps: Vec<String>,
     pub root: Option<String>,
+    /// Attributes that aren't literals, or `**` for a `**kwargs`: only Bazel knows their values.
+    pub unclear: Vec<String>,
     /// Byte span of the call in the BUILD file.
     #[serde(skip)]
     pub span: Span,
     /// Byte spans of the attributes that matter to a reviewer.
     #[serde(skip)]
     pub attr_spans: Vec<(String, Span)>,
+}
+
+/// The path with its links resolved, in the form that editors and Bazel write it: on Windows,
+/// `C:\x` rather than `\\?\C:\x`. A path that doesn't exist is returned as it is.
+pub fn canonical(path: &Path) -> PathBuf {
+    let Ok(real) = std::fs::canonicalize(path) else { return path.to_path_buf() };
+    if cfg!(windows) {
+        let text = real.to_string_lossy();
+        if let Some(share) = text.strip_prefix(r"\\?\UNC\") {
+            return PathBuf::from(format!(r"\\{share}"));
+        }
+        if let Some(plain) = text.strip_prefix(r"\\?\") {
+            return PathBuf::from(plain);
+        }
+    }
+    real
 }
 
 pub fn find_up(start: &Path, names: &[&str]) -> Option<PathBuf> {
@@ -63,96 +83,35 @@ pub fn build_file(package: &Path) -> Option<PathBuf> {
     ["BUILD.bazel", "BUILD"].iter().map(|n| package.join(n)).find(|p| p.is_file())
 }
 
-fn string_list(text: &str) -> Vec<String> {
-    text.split('"').skip(1).step_by(2).map(|s| s.to_string()).collect()
-}
-
-/// Reads the `rattle_*` rules of a BUILD file. It is not Starlark, but rules are plain calls.
+/// Reads the `rattle_*` rules of a BUILD file, as far as they are plain calls with literals. This is
+/// for places where a wrong guess does no harm; what Bazel makes of the file is in [`crate::bazel`].
 pub fn parse_build(text: &str) -> Vec<Rule> {
-    let bytes = text.as_bytes();
     let mut rules = Vec::new();
-    let mut search = 0;
-    while let Some(found) = text[search..].find("rattle_") {
-        let start = search + found;
-        search = start + 7;
-        if start > 0 && (bytes[start - 1].is_ascii_alphanumeric() || bytes[start - 1] == b'_' || bytes[start - 1] == b'"' || bytes[start - 1] == b'.') {
-            continue;
-        }
-        let ident_end = start + text[start..].find(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).unwrap_or(text.len() - start);
-        let after = text[ident_end..].trim_start();
-        if !after.starts_with('(') {
-            continue;
-        }
-        // Skip a line that is a comment.
-        let line_start = text[..start].rfind('\n').map(|i| i + 1).unwrap_or(0);
-        if text[line_start..start].trim_start().starts_with('#') {
-            continue;
-        }
-        let open = ident_end + (text[ident_end..].len() - after.len());
-        let mut depth = 0;
-        let mut end = text.len();
-        let mut in_str = false;
-        for (i, c) in text[open..].char_indices() {
-            match c {
-                '"' => in_str = !in_str,
-                '(' | '[' | '{' if !in_str => depth += 1,
-                ')' | ']' | '}' if !in_str => {
-                    depth -= 1;
-                    if depth == 0 {
-                        end = open + i + 1;
-                        break;
-                    }
+    for call in starlark::calls(text, |name| name.starts_with("rattle_")) {
+        let mut rule = Rule { kind: call.function.clone(), span: call.span, ..Default::default() };
+        for (i, arg) in call.arguments.iter().enumerate() {
+            let key = match &arg.name {
+                Some(name) => name.as_str(),
+                None if i == 0 => "name",
+                None => {
+                    rule.unclear.push("**".into());
+                    continue;
                 }
+            };
+            let mut mark = false;
+            match (key, &arg.value) {
+                ("name", Value::Text(v)) => rule.name = v.clone(),
+                ("root", Value::Text(v)) => rule.root = Some(v.clone()),
+                ("deps", Value::List(v)) => rule.deps = v.clone(),
+                ("proved", Value::Bool(v)) => (rule.unproved, mark) = (!v, true),
+                ("proves_on_build", Value::Bool(v)) => (rule.no_proofs_on_build, mark) = (!v, true),
+                ("unproved", Value::List(v)) => (rule.unproved_modules, mark) = (v.clone(), true),
+                ("axioms", Value::List(v)) => (rule.axioms, mark) = (v.clone(), true),
+                ("name" | "root" | "deps" | "proved" | "proves_on_build" | "unproved" | "axioms" | "srcs", _) => rule.unclear.push(key.into()),
                 _ => {}
             }
-        }
-        let body = &text[open + 1..end.saturating_sub(1).max(open + 1)];
-        let mut rule = Rule { kind: text[start..ident_end].to_string(), span: Span::new(start, end), ..Default::default() };
-        // Top-level `key = value` pairs.
-        let mut depth = 0;
-        let mut in_str = false;
-        let mut part_start = 0;
-        let mut parts = Vec::new();
-        for (i, c) in body.char_indices() {
-            match c {
-                '"' => in_str = !in_str,
-                '(' | '[' | '{' if !in_str => depth += 1,
-                ')' | ']' | '}' if !in_str => depth -= 1,
-                ',' if !in_str && depth == 0 => {
-                    parts.push((part_start, i));
-                    part_start = i + 1;
-                }
-                _ => {}
-            }
-        }
-        parts.push((part_start, body.len()));
-        for (s, e) in parts {
-            let part = &body[s..e];
-            let Some((key, value)) = part.split_once('=') else { continue };
-            let key = key.trim();
-            let value = value.trim();
-            let abs = Span::new(open + 1 + s + (part.len() - part.trim_start().len()), open + 1 + e - (part.len() - part.trim_end().len()));
-            match key {
-                "name" => rule.name = value.trim_matches('"').to_string(),
-                "proved" => {
-                    rule.unproved = value.starts_with("False");
-                    rule.attr_spans.push((key.to_string(), abs));
-                }
-                "proves_on_build" => {
-                    rule.no_proofs_on_build = value.starts_with("False");
-                    rule.attr_spans.push((key.to_string(), abs));
-                }
-                "unproved" => {
-                    rule.unproved_modules = string_list(value);
-                    rule.attr_spans.push((key.to_string(), abs));
-                }
-                "axioms" => {
-                    rule.axioms = string_list(value);
-                    rule.attr_spans.push((key.to_string(), abs));
-                }
-                "deps" => rule.deps = string_list(value),
-                "root" => rule.root = Some(value.trim_matches('"').to_string()),
-                _ => {}
+            if mark {
+                rule.attr_spans.push((key.to_string(), arg.span));
             }
         }
         if !rule.name.is_empty() {
@@ -163,117 +122,14 @@ pub fn parse_build(text: &str) -> Vec<Rule> {
 }
 
 /// The `path` that a MODULE.bazel's `local_path_override(module_name = NAME, path = ..)` gives,
-/// as written: relative paths are relative to the module's folder. Keyword arguments may come in
-/// any order, with comments and either quote; other overrides are skipped.
+/// as written: relative paths are relative to the module's folder.
 pub fn local_path_override(module: &str, name: &str) -> Option<String> {
-    let mut rest = module;
-    while let Some(at) = find_call(rest, "local_path_override") {
-        let args_start = at + "local_path_override".len();
-        let open = args_start + rest[args_start..].find('(')?;
-        let (args, end) = call_args(&rest[open + 1..])?;
-        if args.iter().any(|(k, v)| k == "module_name" && v == name) {
-            if let Some((_, v)) = args.iter().find(|(k, _)| k == "path") {
-                return Some(v.clone());
-            }
-        }
-        rest = &rest[open + 1 + end..];
+    let wanted = Value::Text(name.to_string());
+    let call = starlark::calls(module, |f| f == "local_path_override").into_iter().find(|c| c.argument("module_name") == Some(&wanted))?;
+    match call.argument("path")? {
+        Value::Text(path) => Some(path.clone()),
+        _ => None,
     }
-    None
-}
-
-/// The offset of a call of `name` that is a whole word and not in a comment.
-fn find_call(text: &str, name: &str) -> Option<usize> {
-    let mut from = 0;
-    while let Some(i) = text[from..].find(name) {
-        let at = from + i;
-        from = at + name.len();
-        let before = text[..at].chars().next_back();
-        let after = text[at + name.len()..].trim_start().chars().next();
-        let line_start = text[..at].rfind('\n').map(|n| n + 1).unwrap_or(0);
-        let commented = text[line_start..at].contains('#');
-        if before.is_none_or(|c| !(c.is_alphanumeric() || c == '_')) && after == Some('(') && !commented {
-            return Some(at);
-        }
-    }
-    None
-}
-
-/// The `key = "value"` arguments of a call whose text starts after its `(`, and the offset just past
-/// its `)`. Values that are not plain strings are kept as written.
-fn call_args(text: &str) -> Option<(Vec<(String, String)>, usize)> {
-    let mut args = Vec::new();
-    let mut key = String::new();
-    let mut value: Option<String> = None;
-    let mut chars = text.char_indices().peekable();
-    let mut depth = 0i32;
-    let mut raw = String::new();
-    let flush = |key: &mut String, value: &mut Option<String>, raw: &mut String, args: &mut Vec<(String, String)>| {
-        let k = key.trim().to_string();
-        if !k.is_empty() {
-            let v = value.take().unwrap_or_else(|| raw.trim().to_string());
-            args.push((k, v));
-        }
-        key.clear();
-        raw.clear();
-        *value = None;
-    };
-    let mut in_value = false;
-    while let Some((i, c)) = chars.next() {
-        match c {
-            '#' => {
-                while let Some(&(_, d)) = chars.peek() {
-                    if d == '\n' {
-                        break;
-                    }
-                    chars.next();
-                }
-            }
-            '"' | '\'' => {
-                let mut s = String::new();
-                while let Some((_, d)) = chars.next() {
-                    if d == '\\' {
-                        if let Some((_, e)) = chars.next() {
-                            s.push(e);
-                        }
-                    } else if d == c {
-                        break;
-                    } else {
-                        s.push(d);
-                    }
-                }
-                if in_value && depth == 0 && value.is_none() && raw.trim().is_empty() {
-                    value = Some(s);
-                } else {
-                    raw.push(c);
-                    raw.push_str(&s);
-                    raw.push(c);
-                }
-            }
-            '(' | '[' | '{' => {
-                depth += 1;
-                raw.push(c);
-            }
-            ')' | ']' | '}' if depth > 0 => {
-                depth -= 1;
-                raw.push(c);
-            }
-            ')' => {
-                flush(&mut key, &mut value, &mut raw, &mut args);
-                return Some((args, i + 1));
-            }
-            ',' if depth == 0 => {
-                flush(&mut key, &mut value, &mut raw, &mut args);
-                in_value = false;
-            }
-            '=' if depth == 0 && !in_value => {
-                key = raw.trim().to_string();
-                raw.clear();
-                in_value = true;
-            }
-            _ => raw.push(c),
-        }
-    }
-    None
 }
 
 /// What we know about the crate that holds a file.
@@ -288,29 +144,55 @@ pub struct Crate {
     pub root_file: PathBuf,
 }
 
-impl Crate {
-    pub fn locate(file: &Path) -> Option<Crate> {
-        let file = std::fs::canonicalize(file).unwrap_or_else(|_| file.to_path_buf());
+/// The Bazel package that holds a file.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Package {
+    pub module_root: PathBuf,
+    pub dir: PathBuf,
+    /// `tests/programs/sorted_search`, relative to the module's root.
+    pub label: String,
+}
+
+impl Package {
+    pub fn of(file: &Path) -> Option<Package> {
+        let file = canonical(file);
         let module_root = module_root(&file)?;
-        let package = package_dir(&file, &module_root)?;
-        let build = std::fs::read_to_string(build_file(&package)?).ok()?;
+        let dir = package_dir(&file, &module_root)?;
+        let label = dir.strip_prefix(&module_root).ok()?.to_string_lossy().replace('\\', "/");
+        Some(Package { module_root, dir, label })
+    }
+}
+
+/// The file of a rule's root module, by the rule's own defaults.
+fn root_of(package: &Path, rule: &Rule) -> PathBuf {
+    if let Some(r) = &rule.root {
+        return package.join(r.trim_start_matches(':'));
+    }
+    let stem = if rule.kind == "rattle_library" { "src/lib" } else { "src/main" };
+    let found = ["rt", "rs"].iter().map(|e| package.join(format!("{stem}.{e}"))).find(|p| p.is_file());
+    found.unwrap_or_else(|| package.join(format!("{stem}.rt")))
+}
+
+impl Crate {
+    /// The crate that a file belongs to, from the text of its BUILD file. If the package has
+    /// several, it is one whose modules lead to the file, or else the first.
+    pub fn locate(file: &Path) -> Option<Crate> {
+        let file = canonical(file);
+        let package = Package::of(&file)?;
+        let build = std::fs::read_to_string(build_file(&package.dir)?).ok()?;
         let rules = parse_build(&build);
-        // The crate rule, not its tests or helpers.
-        let rule = rules
-            .iter()
-            .find(|r| matches!(r.kind.as_str(), "rattle_binary" | "rattle_library"))
-            .or_else(|| rules.first())?
-            .clone();
-        let root_file = match &rule.root {
-            Some(r) => package.join(r),
-            None => ["src/main.rt", "src/lib.rt", "src/main.rs", "src/lib.rs"]
-                .iter()
-                .map(|p| package.join(p))
-                .find(|p| p.is_file())
-                .unwrap_or_else(|| package.join("src/main.rt")),
+        let crates: Vec<&Rule> = rules.iter().filter(|r| matches!(r.kind.as_str(), "rattle_binary" | "rattle_library")).collect();
+        let holds = |r: &&&Rule| {
+            let mut read = |p: &Path| std::fs::read_to_string(p).ok().map(|t| outline::parse(&t));
+            modules::walk(&root_of(&package.dir, r), &Conditions::default(), &mut read).holds(&file)
         };
-        let package_label = package.strip_prefix(&module_root).ok()?.to_string_lossy().replace('\\', "/");
-        Some(Crate { module_root, package, package_label, rule, root_file })
+        let rule = match crates.as_slice() {
+            [] => rules.first()?,
+            [one] => one,
+            several => several.iter().find(holds).unwrap_or(&several[0]),
+        };
+        let root_file = root_of(&package.dir, rule);
+        Some(Crate { rule: rule.clone(), root_file, module_root: package.module_root, package: package.dir, package_label: package.label })
     }
 
     pub fn label(&self) -> String {
@@ -345,7 +227,7 @@ impl Crate {
         let module = std::fs::read_to_string(self.module_root.join("MODULE.bazel")).ok()?;
         let path = local_path_override(&module, "rattle")?;
         let p = self.module_root.join(path); // An absolute path replaces the root.
-        Some(std::fs::canonicalize(&p).unwrap_or(p))
+        Some(canonical(&p))
     }
 
     /// Whether every dependency is part of Rattle's standard library.
@@ -383,22 +265,74 @@ impl Command {
 
 pub fn proof_command(krate: &Crate, mode: &ProofMode, bazel: &str, extra: &[String]) -> Command {
     let mut args = Vec::new();
-    let dev_available = !krate.rule.unproved;
-    match (mode, dev_available) {
-        (ProofMode::Dev, true) => {
-            args.push("run".into());
-            args.push("--color=no".into());
-            args.extend(extra.iter().cloned());
-            args.push(format!("{}.dev", krate.label()));
-        }
-        _ => {
-            args.push("build".into());
-            args.push("--color=no".into());
-            args.extend(extra.iter().cloned());
-            args.push(krate.label());
-        }
+    if effective_mode(krate, mode) == ProofMode::Dev {
+        args.push("run".into());
+        args.push("--color=no".into());
+        args.extend(extra.iter().cloned());
+        args.push(format!("{}.dev", krate.label()));
+    } else {
+        args.push("build".into());
+        args.push("--color=no".into());
+        args.extend(extra.iter().cloned());
+        args.push(krate.label());
     }
     Command { program: bazel.to_string(), args, cwd: krate.module_root.clone() }
+}
+
+/// How a crate is checked when this mode is asked for. A rule with `proved = False` has no `.dev`,
+/// and a build of one with `proves_on_build = False` proves nothing.
+pub fn effective_mode(krate: &Crate, mode: &ProofMode) -> ProofMode {
+    if krate.rule.unproved {
+        ProofMode::Build
+    } else if krate.rule.no_proofs_on_build {
+        ProofMode::Dev
+    } else {
+        mode.clone()
+    }
+}
+
+/// Rechecks only the functions whose names (as the compiler has them) start with `name`, taking the
+/// contracts of those that they call as they are. It is always a trial.
+pub fn function_command(krate: &Crate, name: &str, bazel: &str, extra: &[String]) -> Command {
+    let mut cmd = proof_command(krate, &ProofMode::Dev, bazel, extra);
+    cmd.args.extend(["--".into(), "--only".into(), name.to_string(), "--no-callees".into()]);
+    cmd
+}
+
+/// Rattle's formatter, `rattle_format FILE..`, which formats files in place: where Bazel leaves it
+/// in a checkout, and the command that builds it there.
+pub fn formatter(rattle_root: &Path, bazel: &str, extra: &[String]) -> (PathBuf, Command) {
+    let mut args = vec!["build".to_string(), "--color=no".into()];
+    args.extend(extra.iter().cloned());
+    args.push("//tools/format/cli:rattle_format".into());
+    (rattle_root.join("bazel-bin/tools/format/cli/rattle_format"), Command { program: bazel.to_string(), args, cwd: rattle_root.to_path_buf() })
+}
+
+/// Where Rattle's compiler and prover run.
+pub const PROOF_PLATFORM: &str = "x86-64 Linux";
+
+/// Why proofs can't run on this kind of computer, in one message, or `None` where they can.
+/// `os` and `arch` are as `std::env::consts` has them.
+pub fn no_proofs_here(os: &str, arch: &str) -> Option<String> {
+    if os == "linux" && arch == "x86_64" {
+        return None;
+    }
+    let name = match os {
+        "macos" => "macOS",
+        "windows" => "Windows",
+        "linux" => "Linux",
+        other => other,
+    };
+    let arch = match arch {
+        "x86_64" => "x86-64",
+        "aarch64" => "ARM64",
+        other => other,
+    };
+    let ways = if os == "windows" { "WSL, Remote SSH or a dev container" } else { "Remote SSH or an x86-64 dev container" };
+    let this = if os == "linux" { format!("{arch} {name}") } else { name.to_string() };
+    Some(format!(
+        "Rattle proves code only on {PROOF_PLATFORM}, and this is {this}. To prove this crate, open it through {ways}."
+    ))
 }
 
 /// The paths for a fast `rattle build --unproved` of an edited copy, if the setup allows one.
@@ -411,7 +345,10 @@ pub struct FastCheck {
 
 impl FastCheck {
     pub fn find(krate: &Crate, compiler: Option<&Path>) -> Option<FastCheck> {
-        if !krate.depends_only_on_std() {
+        // The name goes on the compiler's command line, and comes from a file that anyone may have
+        // written.
+        let is_plain = |name: &str| name.starts_with(|c: char| c.is_ascii_alphabetic()) && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'));
+        if !krate.depends_only_on_std() || !is_plain(&krate.rule.name) {
             return None;
         }
         let compiler = match compiler {
@@ -485,7 +422,7 @@ local_path_override(
         std::fs::create_dir_all(module.join("src")).unwrap();
         std::fs::write(
             module.join("MODULE.bazel"),
-            format!("module(name = \"app\")\nbazel_dep(name = \"rattle\")\nlocal_path_override(module_name = \"rattle\", path = \"{}\")\n", path_for(&rattle)),
+            format!("module(name = \"app\")\nbazel_dep(name = \"rattle\")\nlocal_path_override(module_name = \"rattle\", path = \"{}\")\n", path_for(&rattle).replace('\\', "/")),
         )
         .unwrap();
         std::fs::write(module.join("BUILD.bazel"), "rattle_binary(name = \"app\", deps = [\"@rattle//library/std\"])\n").unwrap();
@@ -502,13 +439,36 @@ local_path_override(
     fn rattle_root_of_an_external_module() {
         // An absolute path.
         let (base, rattle, krate) = external_module(|r| r.display().to_string());
-        assert_eq!(krate.rattle_root(), Some(std::fs::canonicalize(&rattle).unwrap()));
+        assert_eq!(krate.rattle_root(), Some(canonical(&rattle)));
         assert!(krate.depends_only_on_std());
         std::fs::remove_dir_all(base).unwrap();
         // A path relative to the module's folder, as Rattle's tests/outside has.
         let (base, rattle, krate) = external_module(|_| "../../checkout/rattle".into());
-        assert_eq!(krate.rattle_root(), Some(std::fs::canonicalize(&rattle).unwrap()));
+        assert_eq!(krate.rattle_root(), Some(canonical(&rattle)));
         std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn proof_commands() {
+        let (base, _, mut krate) = external_module(|r| r.display().to_string());
+        let show = |k: &Crate, m| proof_command(k, &m, "bazel", &["--config=ci".into()]).display();
+        assert_eq!(show(&krate, ProofMode::Dev), "bazel run --color=no --config=ci //:app.dev");
+        assert_eq!(show(&krate, ProofMode::Build), "bazel build --color=no --config=ci //:app");
+        assert_eq!(function_command(&krate, "impl-A-f", "bazel", &[]).display(), "bazel run --color=no //:app.dev -- --only impl-A-f --no-callees");
+        krate.rule.no_proofs_on_build = true;
+        assert_eq!(show(&krate, ProofMode::Build), "bazel run --color=no --config=ci //:app.dev");
+        krate.rule.unproved = true;
+        assert_eq!(show(&krate, ProofMode::Dev), "bazel build --color=no --config=ci //:app");
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn says_where_proofs_run() {
+        assert_eq!(no_proofs_here("linux", "x86_64"), None);
+        let mac = no_proofs_here("macos", "aarch64").unwrap();
+        assert!(mac.contains("only on x86-64 Linux, and this is macOS.") && mac.contains("Remote SSH") && !mac.contains("WSL"), "{mac}");
+        assert!(no_proofs_here("windows", "x86_64").unwrap().contains("WSL"));
+        assert!(no_proofs_here("linux", "aarch64").unwrap().contains("this is ARM64 Linux"));
     }
 
     #[test]
