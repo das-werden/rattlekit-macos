@@ -5,46 +5,72 @@ Anthropic whose contracts and proofs are written in AnTT. **This extension is un
 made, endorsed or supported by Anthropic. It is part of
 [rattlekit](https://github.com/ohernandezdev/rattlekit), Apache-2.0.
 
-![A goal that the tactic doesn't prove, shown on the `return` that made it](https://raw.githubusercontent.com/ohernandezdev/rattlekit/main/editors/vscode/images/screenshot-goal.png)
+![The Goals panel: each open goal under its function, with its statement and the values that break it](https://raw.githubusercontent.com/ohernandezdev/rattlekit/main/editors/vscode/images/screenshot-panel.png)
+
+## What works where
+
+Rattle's compiler and prover run only on x86-64 Linux. Everything that doesn't need them works on
+every system, with nothing to install but this extension.
+
+| | x86-64 Linux | macOS, Windows, ARM64 Linux |
+|---|---|---|
+| Highlighting, snippets, `\name` input for `→ ≡ ℕ` | ✓ | ✓ |
+| Outline, hover, go to definition, completions, signature help | ✓ | ✓ |
+| Lint: contracts that mislead, `unsafe` without a contract, foreign axioms | ✓ | ✓ |
+| Errors as you type, proofs, the Goals panel, formatting | with a Rattle checkout | through Remote SSH, WSL or an x86-64 dev container |
+
+Where proofs can't run, the extension says so once and leaves you alone.
 
 ## What it does
 
-- **Proof goals as squiggles.** Save a `.rt` file and the extension asks the real compiler to check
-  the crate's proofs (`bazel run //pkg:name.dev`, about 2 seconds for a small crate). Each goal
-  that the tactic doesn't prove is underlined on the code that made it: the `return`, the index
-  `items[mid]`, the loop's `while`, the call whose `requires` you must show. The message has the
-  goal's name and its statement, and the stub that the compiler suggests for `proofs/`.
+- **Goals.** Save a file and the real compiler checks the crate's proofs (`bazel run //pkg:name.dev`,
+  about 2 seconds for a small crate). The Goals panel lists what is left to prove, by function: what
+  each goal asks, its statement, the values that break it, and the facts it may use. Click a goal to
+  jump to the code that made it. The button on a function's row proves only that function again.
+- **The same goals as squiggles**, on the `return`, the index `items[mid]`, the loop's `while` or the
+  call whose `requires` you must show, and a line above each function: `✓ proved` or
+  `✗ 2 goals not proved`.
+- **Completions** for clauses, attributes, your crate, Rattle's standard library, and the names that
+  a contract sees: parameters with `.now`, `.old` and `.new`, `result`, `specs.` and `types.`.
+- **Contracts where you call.** Signature help and hover show a function's `requires` and `ensures`,
+  the standard library's too.
+- **Unicode input.** In a contract or an `.antt` file, type `\to` for `→`, `\==` for `≡`, `\nat` for
+  `ℕ`, and press Space or Tab. The list opens at the backslash.
+- **Errors as you type** from `rattle build --unproved` on a copy of the crate.
+- **Lint** as you type, with rules from Rattle's threat model. `rattle.lint` turns it off.
+- **Format Document** runs Rattle's own formatter.
+- **Snippets**: `fnc`, `fnopt`, `fnmut`, `fnio`, `closurec`, `invariant`, `model`, `requires`,
+  `ensures`, `ghost`, `prove`, `externc` and `targets` in `.rt`; `proofs`, `invariants`, `answer`,
+  `spec` and `imports` in `.antt`.
+- If `antt` is installed, `.antt` files also get AnTT's own `antt lsp`.
+
 ![Hover a call to read the contract it must meet](https://raw.githubusercontent.com/ohernandezdev/rattlekit/main/editors/vscode/images/screenshot-contract.png)
 
-- **Errors as you type.** Syntax and type errors come from `rattle build --unproved` on a copy of the
-  crate, so you see them before you save.
-- **Contracts on hover.** Hover a function, or a call to one, to read its `requires`, `ensures` and
-  marks like `#[total]`, including the standard library's.
-- **Proved or not, per function.** A code lens above each function says `✓ proved` or
-  `✗ 2 goals not proved` after the last check. The status bar shows the crate's state.
-- **Highlighting** for `.rt` with AnTT inside contract braces, ghost blocks and `prove!`, and for
-  `.antt` files. If `antt` is installed, `.antt` files also get `antt lsp`.
-- Outline, go to definition, and a few snippets (`fnc`, `requires`, `ensures`, `ghost`, `prove`).
+## What proofs need
 
-## Requirements
+A Rattle checkout with the compiler built (`rattle/build/rattle`, see Rattle's README) and Bazelisk
+installed as `bazel`, on x86-64 Linux. Your `.rt` files must be in a Bazel package with a
+`rattle_binary` or `rattle_library` rule, inside the Rattle module or a module that depends on it
+(`tests/outside` in Rattle shows how). From another system, open that folder through Remote SSH, WSL
+or a dev container: VS Code installs the extension there too.
 
-Rattle is a research preview and runs only on **x86-64 Linux**. You need a Rattle checkout with
-the compiler built (`rattle/build/rattle`, see Rattle's README) and Bazelisk installed as `bazel`.
-Your `.rt` files must be in a Bazel package with a `rattle_binary` or `rattle_library` rule, inside
-the Rattle module or a module that depends on it (`tests/outside` in Rattle shows how).
-
-The language server, `rattle-ls`, is bundled in this extension.
+The language server, `rattle-ls`, is in the extension.
 
 ## Settings
 
 | Setting | Default | |
 |---|---|---|
 | `rattle.proofMode` | `dev` | `dev`: cached trial (`NAME.dev`). `build`: the full build that gives a verdict. |
-| `rattle.proofOnSave` | `true` | Check proofs on save. |
+| `rattle.proofOnSave` | `true` | Check proofs on save, of a `.rt` or an `.antt` file. |
 | `rattle.checkOnChange` | `true` | Unproved type check as you type. |
+| `rattle.lint` | `true` | Static lint rules on open files. |
+| `rattle.codeLens` | `true` | Proved or not, above each function. |
 | `rattle.bazel` | `bazel` | The Bazel command. |
+| `rattle.bazelArgs` | `[]` | Extra arguments for it. |
 | `rattle.compiler` | | The `rattle` compiler; found under the Rattle module by default. |
+| `rattle.formatter` | | Rattle's `rattle_format`; found, or built, in the Rattle checkout by default. |
 | `rattle.niceness` | `0` | Run checks under `nice`. |
+| `rattle.timeoutSecs` | `900` | Give up on a proof check after this long. |
 | `rattle.server.path` | | Use another `rattle-ls`. |
 | `rattle.antt.path` | | The `antt` executable for `.antt` files. |
 
@@ -52,11 +78,16 @@ The language server, `rattle-ls`, is bundled in this extension.
 
 - The compiler reports a goal's line but not its column. The extension finds the column from the
   goal's name; when it can't, it underlines the whole line.
-- `dev` mode is a trial, not a verdict: only `bazel build` proves the whole program.
+- `dev` mode is a trial, not a verdict: only `bazel build` proves the whole program. Proving one
+  function takes the contracts of those that it calls as they are, and also runs any function whose
+  name starts the same.
+- Completions, hover and go to definition are syntactic: they know a variable's type only when its
+  declaration shows it. With no Rattle checkout, the standard library is a copy of its public
+  signatures at Rattle commit 3237c1496, and go to definition doesn't lead into it.
 - The type check as you type works for crates that depend only on Rattle's standard library.
 - Rattle itself is a research preview: expect its syntax and output to change.
 
 ## Credits
 
 Rattle and AnTT are by Anthropic PBC, under the Apache License 2.0. The AnTT grammar in this
-extension is copied from Rattle's repository; see NOTICE.
+extension and the library's signatures in its server are from Rattle's repository; see NOTICE.

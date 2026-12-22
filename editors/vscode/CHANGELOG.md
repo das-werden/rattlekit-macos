@@ -1,5 +1,42 @@
 # Changelog
 
+## 0.2.0 (2026-12-22)
+
+Works on macOS, Windows and ARM64 Linux, not only on x86-64 Linux. Rattle proves code only on x86-64
+Linux; everywhere else, all that needs no compiler works, and the extension says once how to prove
+from there.
+
+New:
+
+- **Goals panel**: the open goals of the crate by function, each with its statement, the values that
+  break it and the facts that it may use. Click to jump; prove one function again from its row, from
+  the line above it, or with **Rattle: Prove this function**.
+- **Completions**: contract clauses, attributes, the crate's items, Rattle's standard library
+  (methods by the receiver's type, `Type::`, `use std::…`), and what a contract sees: parameters,
+  `.now`, `.old`, `.new`, `result`, `specs.`, `types.`.
+- **Signature help**, with the contract that the call has to meet.
+- **`\name` input** for AnTT's signs, in contracts and in `.antt` files: `\to` for `→`, `\==` for
+  `≡`.
+- **Format Document**, with Rattle's own formatter.
+- Snippets for the usual contracts, invariants, models and proof files.
+- Saving an `.antt` file proves its crate again.
+- Hover and completions know the standard library with no Rattle checkout, from a copy of its public
+  signatures.
+- The outline lists fields and variants.
+
+Fixed:
+
+- **A method with open goals was shown as proved.** The line above `Account::add` said `✓ proved`
+  while its goal was open, because the compiler calls it `impl-Account-add`. The goal itself was
+  underlined, and the status bar counted it. Functions in a module that the rule lists in `unproved`,
+  and crates with `proved = False`, were shown as proved too; now they say that they are not.
+- **Errors as you type never showed in VS Code** unless `rattle.compiler` was set.
+- A crate with `proves_on_build = False` was called proved in `build` mode, though such a build proves
+  nothing. It is now checked with its `.dev` target.
+- Turning `rattle.lint` or `rattle.checkOnChange` off removes their problems at once.
+- VS Code no longer draws a box around signs such as `×` and `∗` that AnTT uses. It still does around
+  any other letter that looks like an ASCII one.
+
 ## 0.1.3 (2026-12-19)
 
 - Fixes hover, go to definition and type checking as you type on Rattle's standard library for

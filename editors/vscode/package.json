@@ -1,8 +1,8 @@
 {
   "name": "rattle-language-support",
   "displayName": "Rattle Language Support (unofficial)",
-  "description": "Unofficial editor support for Anthropic's Rattle language: proof goals from the real compiler as squiggles, contracts on hover, syntax highlighting with AnTT inside contracts.",
-  "version": "0.1.3",
+  "description": "Unofficial editor support for Anthropic's Rattle language: open proof goals in a panel and as squiggles, completions with contracts, hover, Unicode input and lint. Editing works on Linux, macOS and Windows.",
+  "version": "0.2.0",
   "publisher": "ohernandezdev",
   "license": "Apache-2.0",
   "icon": "images/icon.png",
@@ -34,7 +34,9 @@
     "proofs",
     "contracts",
     "rust",
-    "lsp"
+    "lsp",
+    "proof assistant",
+    "unicode"
   ],
   "activationEvents": [
     "workspaceContains:**/*.rt"
@@ -88,21 +90,39 @@
       {
         "language": "rattle",
         "path": "./snippets/rattle.json"
+      },
+      {
+        "language": "antt",
+        "path": "./snippets/antt.json"
       }
     ],
     "commands": [
       {
         "command": "rattle.prove",
-        "title": "Rattle: Prove this crate now",
+        "title": "Prove this crate now",
+        "category": "Rattle",
         "icon": "$(verified)"
       },
       {
+        "command": "rattle.proveFunction",
+        "title": "Prove this function",
+        "category": "Rattle",
+        "icon": "$(debug-restart)"
+      },
+      {
         "command": "rattle.restartServer",
-        "title": "Rattle: Restart language server"
+        "title": "Restart language server",
+        "category": "Rattle"
       },
       {
         "command": "rattle.showOutput",
-        "title": "Rattle: Show language server output"
+        "title": "Show language server output",
+        "category": "Rattle"
+      },
+      {
+        "command": "rattle.goals.open",
+        "title": "Go to the goal",
+        "category": "Rattle"
       }
     ],
     "menus": {
@@ -112,6 +132,37 @@
           "when": "editorLangId == rattle",
           "group": "navigation"
         }
+      ],
+      "editor/context": [
+        {
+          "command": "rattle.proveFunction",
+          "when": "editorLangId == rattle && !rattle.cannotProve",
+          "group": "1_modification@9"
+        }
+      ],
+      "view/title": [
+        {
+          "command": "rattle.prove",
+          "when": "view == rattle.goals && editorLangId == rattle",
+          "group": "navigation"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "rattle.proveFunction",
+          "when": "view == rattle.goals && viewItem == function",
+          "group": "inline"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "rattle.goals.open",
+          "when": "false"
+        },
+        {
+          "command": "rattle.proveFunction",
+          "when": "editorLangId == rattle"
+        }
       ]
     },
     "configuration": {
@@ -120,12 +171,14 @@
         "rattle.server.path": {
           "type": "string",
           "default": "",
-          "markdownDescription": "Path to `rattle-ls`. Empty uses the one bundled with the extension, then `rattle-ls` on `PATH`."
+          "markdownDescription": "Path to `rattle-ls`. Empty uses the one in the extension, then `rattle-ls` on `PATH`.",
+          "scope": "machine-overridable"
         },
         "rattle.bazel": {
           "type": "string",
           "default": "bazel",
-          "markdownDescription": "The Bazel or Bazelisk command that builds and proves Rattle crates."
+          "markdownDescription": "The Bazel or Bazelisk command that builds and proves Rattle crates.",
+          "scope": "machine-overridable"
         },
         "rattle.proofMode": {
           "type": "string",
@@ -153,7 +206,8 @@
         "rattle.compiler": {
           "type": "string",
           "default": "",
-          "markdownDescription": "Path to the `rattle` compiler for the check as you type. Empty finds `build/rattle` in the Rattle module."
+          "markdownDescription": "Path to the `rattle` compiler for the check as you type. Empty finds `build/rattle` in the Rattle module.",
+          "scope": "machine-overridable"
         },
         "rattle.bazelArgs": {
           "type": "array",
@@ -161,7 +215,8 @@
             "type": "string"
           },
           "default": [],
-          "description": "Extra arguments for Bazel."
+          "description": "Extra arguments for Bazel.",
+          "scope": "machine-overridable"
         },
         "rattle.niceness": {
           "type": "integer",
@@ -178,17 +233,387 @@
         "rattle.codeLens": {
           "type": "boolean",
           "default": true,
-          "description": "Show whether the last check proved each function."
+          "description": "Show above each function whether the last check proved it. A click proves that function again."
         },
         "rattle.antt.path": {
           "type": "string",
           "default": "",
-          "markdownDescription": "Path to the `antt` executable, whose `antt lsp` serves `.antt` files. Empty tries `antt` on `PATH`; if none is found, `.antt` files get highlighting only."
+          "markdownDescription": "Path to the `antt` executable, whose `antt lsp` serves `.antt` files. Empty tries `antt` on `PATH`; if none is found, `.antt` files get highlighting only.",
+          "scope": "machine-overridable"
         },
         "rattle.lint": {
           "type": "boolean",
           "default": true,
-          "markdownDescription": "Run rattle-lint's static rules (contracts that mislead, `unsafe` without a contract, foreign axioms…) on open `.rt` files."
+          "markdownDescription": "Show rattle-lint's static rules (contracts that mislead, `unsafe` without a contract, foreign axioms…) as problems in open `.rt` files. They need no Rattle toolchain."
+        },
+        "rattle.formatter": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Path to Rattle's formatter, `rattle_format`. Empty uses the one in your Rattle checkout, and builds it there the first time (some seconds, if the compiler is built).",
+          "scope": "machine-overridable"
+        }
+      }
+    },
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "rattle",
+          "title": "Rattle",
+          "icon": "images/goals.svg"
+        }
+      ]
+    },
+    "views": {
+      "rattle": [
+        {
+          "id": "rattle.goals",
+          "name": "Goals",
+          "icon": "images/goals.svg"
+        }
+      ]
+    },
+    "viewsWelcome": [
+      {
+        "view": "rattle.goals",
+        "contents": "No proof has run in this window yet.\n[Prove this crate](command:rattle.prove)\nSaving a .rt file does it too.",
+        "when": "!rattle.cannotProve && editorLangId == rattle"
+      },
+      {
+        "view": "rattle.goals",
+        "contents": "No proof has run in this window yet. Open a .rt file, and save it to prove its crate.",
+        "when": "!rattle.cannotProve && editorLangId != rattle"
+      },
+      {
+        "view": "rattle.goals",
+        "contents": "Proofs can't run in this window: point at Rattle in the status bar for the reason. Rattle proves code only on x86-64 Linux, so on another system open the folder through Remote SSH, WSL or a dev container.",
+        "when": "rattle.cannotProve"
+      }
+    ],
+    "configurationDefaults": {
+      "[rattle]": {
+        "editor.unicodeHighlight.allowedCharacters": {
+          "«": true,
+          "¬": true,
+          "±": true,
+          "²": true,
+          "³": true,
+          "·": true,
+          "¹": true,
+          "»": true,
+          "½": true,
+          "×": true,
+          "÷": true,
+          "ˢ": true,
+          "Γ": true,
+          "Δ": true,
+          "Θ": true,
+          "Λ": true,
+          "Ξ": true,
+          "Π": true,
+          "Σ": true,
+          "Φ": true,
+          "Ψ": true,
+          "Ω": true,
+          "α": true,
+          "β": true,
+          "γ": true,
+          "δ": true,
+          "ε": true,
+          "ζ": true,
+          "η": true,
+          "θ": true,
+          "ι": true,
+          "κ": true,
+          "λ": true,
+          "μ": true,
+          "ν": true,
+          "ξ": true,
+          "π": true,
+          "ρ": true,
+          "σ": true,
+          "τ": true,
+          "υ": true,
+          "φ": true,
+          "χ": true,
+          "ψ": true,
+          "ω": true,
+          "ϝ": true,
+          "ᴰ": true,
+          "ᵇ": true,
+          "ᵢ": true,
+          "ᶠ": true,
+          "…": true,
+          "⁰": true,
+          "⁺": true,
+          "⁻": true,
+          "ⁿ": true,
+          "₀": true,
+          "₁": true,
+          "₂": true,
+          "₃": true,
+          "₄": true,
+          "₅": true,
+          "₆": true,
+          "₇": true,
+          "₈": true,
+          "₉": true,
+          "ₑ": true,
+          "ₗ": true,
+          "ₙ": true,
+          "ₚ": true,
+          "ℓ": true,
+          "ℕ": true,
+          "ℚ": true,
+          "ℝ": true,
+          "ℤ": true,
+          "←": true,
+          "→": true,
+          "↔": true,
+          "↠": true,
+          "↦": true,
+          "⇐": true,
+          "⇒": true,
+          "⇛": true,
+          "∀": true,
+          "∃": true,
+          "∅": true,
+          "∇": true,
+          "∈": true,
+          "∉": true,
+          "∗": true,
+          "∘": true,
+          "∙": true,
+          "√": true,
+          "∣": true,
+          "∥": true,
+          "∧": true,
+          "∨": true,
+          "∩": true,
+          "∪": true,
+          "∫": true,
+          "∷": true,
+          "∼": true,
+          "≃": true,
+          "≈": true,
+          "≋": true,
+          "≐": true,
+          "≔": true,
+          "≠": true,
+          "≡": true,
+          "≢": true,
+          "≣": true,
+          "≤": true,
+          "≥": true,
+          "≺": true,
+          "≼": true,
+          "⊂": true,
+          "⊆": true,
+          "⊎": true,
+          "⊏": true,
+          "⊑": true,
+          "⊓": true,
+          "⊔": true,
+          "⊕": true,
+          "⊖": true,
+          "⊗": true,
+          "⊙": true,
+          "⊛": true,
+          "⊢": true,
+          "⊣": true,
+          "⊤": true,
+          "⊥": true,
+          "⊳": true,
+          "⋆": true,
+          "⋙": true,
+          "▶": true,
+          "▷": true,
+          "▸": true,
+          "▹": true,
+          "◀": true,
+          "◁": true,
+          "◌": true,
+          "✕": true,
+          "⟦": true,
+          "⟧": true,
+          "⦃": true,
+          "⦄": true,
+          "⨟": true,
+          "⨾": true,
+          "⪯": true,
+          "𝓀": true,
+          "𝓁": true,
+          "𝓐": true,
+          "𝓒": true,
+          "𝓔": true,
+          "𝓕": true,
+          "𝓡": true,
+          "𝔼": true,
+          "𝕀": true,
+          "𝟘": true,
+          "𝟙": true
+        }
+      },
+      "[antt]": {
+        "editor.unicodeHighlight.allowedCharacters": {
+          "«": true,
+          "¬": true,
+          "±": true,
+          "²": true,
+          "³": true,
+          "·": true,
+          "¹": true,
+          "»": true,
+          "½": true,
+          "×": true,
+          "÷": true,
+          "ˢ": true,
+          "Γ": true,
+          "Δ": true,
+          "Θ": true,
+          "Λ": true,
+          "Ξ": true,
+          "Π": true,
+          "Σ": true,
+          "Φ": true,
+          "Ψ": true,
+          "Ω": true,
+          "α": true,
+          "β": true,
+          "γ": true,
+          "δ": true,
+          "ε": true,
+          "ζ": true,
+          "η": true,
+          "θ": true,
+          "ι": true,
+          "κ": true,
+          "λ": true,
+          "μ": true,
+          "ν": true,
+          "ξ": true,
+          "π": true,
+          "ρ": true,
+          "σ": true,
+          "τ": true,
+          "υ": true,
+          "φ": true,
+          "χ": true,
+          "ψ": true,
+          "ω": true,
+          "ϝ": true,
+          "ᴰ": true,
+          "ᵇ": true,
+          "ᵢ": true,
+          "ᶠ": true,
+          "…": true,
+          "⁰": true,
+          "⁺": true,
+          "⁻": true,
+          "ⁿ": true,
+          "₀": true,
+          "₁": true,
+          "₂": true,
+          "₃": true,
+          "₄": true,
+          "₅": true,
+          "₆": true,
+          "₇": true,
+          "₈": true,
+          "₉": true,
+          "ₑ": true,
+          "ₗ": true,
+          "ₙ": true,
+          "ₚ": true,
+          "ℓ": true,
+          "ℕ": true,
+          "ℚ": true,
+          "ℝ": true,
+          "ℤ": true,
+          "←": true,
+          "→": true,
+          "↔": true,
+          "↠": true,
+          "↦": true,
+          "⇐": true,
+          "⇒": true,
+          "⇛": true,
+          "∀": true,
+          "∃": true,
+          "∅": true,
+          "∇": true,
+          "∈": true,
+          "∉": true,
+          "∗": true,
+          "∘": true,
+          "∙": true,
+          "√": true,
+          "∣": true,
+          "∥": true,
+          "∧": true,
+          "∨": true,
+          "∩": true,
+          "∪": true,
+          "∫": true,
+          "∷": true,
+          "∼": true,
+          "≃": true,
+          "≈": true,
+          "≋": true,
+          "≐": true,
+          "≔": true,
+          "≠": true,
+          "≡": true,
+          "≢": true,
+          "≣": true,
+          "≤": true,
+          "≥": true,
+          "≺": true,
+          "≼": true,
+          "⊂": true,
+          "⊆": true,
+          "⊎": true,
+          "⊏": true,
+          "⊑": true,
+          "⊓": true,
+          "⊔": true,
+          "⊕": true,
+          "⊖": true,
+          "⊗": true,
+          "⊙": true,
+          "⊛": true,
+          "⊢": true,
+          "⊣": true,
+          "⊤": true,
+          "⊥": true,
+          "⊳": true,
+          "⋆": true,
+          "⋙": true,
+          "▶": true,
+          "▷": true,
+          "▸": true,
+          "▹": true,
+          "◀": true,
+          "◁": true,
+          "◌": true,
+          "✕": true,
+          "⟦": true,
+          "⟧": true,
+          "⦃": true,
+          "⦄": true,
+          "⨟": true,
+          "⨾": true,
+          "⪯": true,
+          "𝓀": true,
+          "𝓁": true,
+          "𝓐": true,
+          "𝓒": true,
+          "𝓔": true,
+          "𝓕": true,
+          "𝓡": true,
+          "𝔼": true,
+          "𝕀": true,
+          "𝟘": true,
+          "𝟙": true
         }
       }
     }
@@ -198,7 +623,7 @@
     "build": "node scripts/sync.js && esbuild src/extension.js --bundle --platform=node --format=cjs --external:vscode --outfile=out/extension.js --minify",
     "test": "node scripts/sync.js && node --test test/",
     "vscode:prepublish": "npm run build",
-    "package": "vsce package --target linux-x64"
+    "package": "vsce package"
   },
   "devDependencies": {
     "@vscode/vsce": "3.6.0",
@@ -207,5 +632,8 @@
     "vscode-languageclient": "9.0.1",
     "vscode-oniguruma": "2.0.1",
     "vscode-textmate": "9.2.0"
-  }
+  },
+  "extensionKind": [
+    "workspace"
+  ]
 }

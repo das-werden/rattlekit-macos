@@ -11,3 +11,4 @@
 !antt-language-configuration.json
 !out/extension.js
 !server/rattle-ls
+!server/rattle-ls.exe

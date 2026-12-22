@@ -1,16 +1,56 @@
 {
-  "Function with a contract": {
+  "Total function with a contract": {
     "prefix": "fnc",
     "body": [
+      "/// ${1:Adds one.}",
       "#[total]",
-      "pub fn ${1:name}(${2:x: u8}) -> ${3:u8}",
-      "    requires { ${4:x < 255} }",
-      "    ensures { ${5:result ≡ x + 1} }",
+      "pub fn ${2:next}(${3:x: u8}) -> ${4:u8}",
+      "    requires { ${5:x < 255} }",
+      "    ensures { ${6:result ≡ x + 1} }",
       "{",
       "    ${0:x + 1}",
       "}"
     ],
     "description": "A total function with requires and ensures"
+  },
+  "Function that may fail, with a contract": {
+    "prefix": "fnopt",
+    "body": [
+      "#[total]",
+      "pub fn ${1:first}(${2:items: &[u32]}) -> Option<${3:u32}>",
+      "    ensures some { ${4:(x : ℕ) → result ≡ Some x → 0 < length items.now} }",
+      "    ensures none { ${5:result ≡ None → items.now ≡ []} }",
+      "{",
+      "    ${0:if items.len() == 0 { None } else { Some(items[0]) }}",
+      "}"
+    ],
+    "description": "An Option result, with a clause for each case"
+  },
+  "Function that changes its argument": {
+    "prefix": "fnmut",
+    "body": [
+      "#[total]",
+      "pub fn ${1:append}(${2:items}: &mut ${3:Vec<u32>}, ${4:value: u32})",
+      "    ensures { ${5:items.new ≡ items.old ++ [ value ]} }",
+      "{",
+      "    ${0:items.push(value);}",
+      "}"
+    ],
+    "description": "A &mut argument: .old at the call, .new when the borrow ends"
+  },
+  "Function that does IO": {
+    "prefix": "fnio",
+    "body": [
+      "#[never_panics]",
+      "fn ${1:run}()",
+      "    requires io { ${2:io.old ≡ []} }",
+      "    always io { ${3:⊤} }",
+      "    ensures io { ${4:io.new ≡ []} }",
+      "{",
+      "    $0",
+      "}"
+    ],
+    "description": "Clauses on the system calls that a function makes"
   },
   "requires": {
     "prefix": "requires",
@@ -22,6 +62,37 @@
     "body": ["ensures ${1:name} { ${0:result ≡ } }"],
     "description": "A postcondition (AnTT)"
   },
+  "Closure with a contract": {
+    "prefix": "closurec",
+    "body": [
+      "let ${1:next} = |${2:n: u8}| -> ${3:u8}",
+      "    requires { ${4:n < 9} }",
+      "    ensures { ${5:result ≡ n + 1} }",
+      "{ ${0:n + 1} };"
+    ],
+    "description": "A closure with requires and ensures"
+  },
+  "Type with an invariant": {
+    "prefix": "invariant",
+    "body": [
+      "#[derive(Drop)]",
+      "pub struct ${1:Even} {",
+      "    ${2:n}: ${3:u8},",
+      "    ghost ${4:even}: { ${0:n % 2 ≡ 0} },",
+      "}"
+    ],
+    "description": "A ghost field that every value of the type keeps true"
+  },
+  "Model of a type": {
+    "prefix": "model",
+    "body": [
+      "impl std::marker::Model for ${1:Even} {",
+      "    ghost Value = { ${2:ℕ} };",
+      "    ghost ${1:Even} = { ${0:λ n. n} };",
+      "}"
+    ],
+    "description": "What contracts see in place of the type's fields"
+  },
   "ghost import": {
     "prefix": "ghost",
     "body": ["ghost { from ${1:native.List} use ${0:get_elem?} };"],
@@ -31,5 +102,21 @@
     "prefix": "prove",
     "body": ["prove! { ${0} };"],
     "description": "State a fact for later goals"
+  },
+  "Foreign function with a contract": {
+    "prefix": "externc",
+    "body": [
+      "unsafe extern \"C\" {",
+      "    /// ${1:Its contract is an axiom: Rattle takes it as true.}",
+      "    fn ${2:abs}(${3:x: i32}) -> ${4:i32}",
+      "        ensures { ${0:result ≡ x} };",
+      "}"
+    ],
+    "description": "An import whose contract is assumed, not proved"
+  },
+  "Proof targets": {
+    "prefix": "targets",
+    "body": ["#![targets(\"x86_64-linux\")]", "#![total]", "$0"],
+    "description": "The first lines of a crate: prove it for x86-64 only, and all of it total"
   }
 }
