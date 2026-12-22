@@ -1,0 +1,5 @@
+//! Not proved yet: the rule lists this module in `unproved`.
+
+pub fn next(n: u32) -> u32 {
+    n + 1
+}

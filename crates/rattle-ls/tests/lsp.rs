@@ -5,256 +5,13 @@
 //! PATH (or `$RATTLE_BAZEL`). Without them the tests print why and pass, so `cargo test` works
 //! anywhere; CI that has Rattle sets `RATTLEKIT_REQUIRE_RATTLE=1` to make a missing setup fail.
 
-use std::io::{BufRead, BufReader, Read, Write};
-use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::mpsc::{channel, Receiver};
-use std::sync::Mutex;
+mod common;
+
+use std::path::Path;
 use std::time::{Duration, Instant};
 
-use serde_json::{json, Value};
-
-static SERIAL: Mutex<()> = Mutex::new(());
-
-fn rattle_src() -> Option<PathBuf> {
-    let p = std::env::var_os("RATTLE_SRC")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(std::env::var("HOME").unwrap_or_default()).join("tools/rattle-try/src/rattle"));
-    if p.join("build/rattle").is_file() && p.join("MODULE.bazel").is_file() {
-        Some(p)
-    } else {
-        if std::env::var_os("RATTLEKIT_REQUIRE_RATTLE").is_some() {
-            panic!("no bootstrapped Rattle at {}", p.display());
-        }
-        eprintln!("skipping: no bootstrapped Rattle at {} (set RATTLE_SRC)", p.display());
-        None
-    }
-}
-
-fn bazel() -> String {
-    std::env::var("RATTLE_BAZEL").unwrap_or_else(|_| {
-        let home = std::env::var("HOME").unwrap_or_default();
-        let local = format!("{home}/tools/rattle-try/bazel");
-        if Path::new(&local).is_file() { local } else { "bazel".into() }
-    })
-}
-
-/// A copy of the fixture under the Rattle module, removed on drop.
-struct Package {
-    dir: PathBuf,
-    name: String,
-}
-
-impl Package {
-    fn new(rattle: &Path, tag: &str) -> Package {
-        let name = format!("rattlekit_{tag}_{}", std::process::id());
-        let dir = rattle.join("tests/programs").join(&name);
-        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/sorted_search");
-        copy_dir(&fixture, &dir);
-        for rel in ["BUILD.bazel", "proofs/Lib.antt", "proofs/Invariants.antt"] {
-            let p = dir.join(rel);
-            let text = std::fs::read_to_string(&p).unwrap().replace("sorted_search", &name);
-            std::fs::write(&p, text).unwrap();
-        }
-        Package { dir, name }
-    }
-    fn main(&self) -> PathBuf {
-        self.dir.join("src/main.rt")
-    }
-}
-
-impl Drop for Package {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
-    }
-}
-
-fn copy_dir(from: &Path, to: &Path) {
-    std::fs::create_dir_all(to).unwrap();
-    for e in std::fs::read_dir(from).unwrap().flatten() {
-        let p = e.path();
-        if p.is_dir() {
-            copy_dir(&p, &to.join(e.file_name()));
-        } else {
-            std::fs::copy(&p, to.join(e.file_name())).unwrap();
-        }
-    }
-}
-
-struct Lsp {
-    child: Child,
-    stdin: ChildStdin,
-    rx: Receiver<Value>,
-    seen: Vec<Value>,
-    next_id: i64,
-}
-
-impl Lsp {
-    fn start() -> Lsp {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_rattle-ls"))
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
-            .spawn()
-            .expect("start rattle-ls");
-        let stdin = child.stdin.take().unwrap();
-        let stdout = child.stdout.take().unwrap();
-        let (tx, rx) = channel();
-        std::thread::spawn(move || {
-            let mut r = BufReader::new(stdout);
-            loop {
-                let mut len = 0usize;
-                loop {
-                    let mut line = String::new();
-                    if r.read_line(&mut line).unwrap_or(0) == 0 {
-                        return;
-                    }
-                    let line = line.trim();
-                    if line.is_empty() {
-                        break;
-                    }
-                    if let Some(n) = line.strip_prefix("Content-Length: ") {
-                        len = n.parse().unwrap();
-                    }
-                }
-                let mut buf = vec![0; len];
-                if r.read_exact(&mut buf).is_err() {
-                    return;
-                }
-                let v: Value = serde_json::from_slice(&buf).unwrap();
-                if tx.send(v).is_err() {
-                    return;
-                }
-            }
-        });
-        Lsp { child, stdin, rx, seen: Vec::new(), next_id: 1 }
-    }
-
-    fn send(&mut self, v: Value) {
-        let body = serde_json::to_string(&v).unwrap();
-        write!(self.stdin, "Content-Length: {}\r\n\r\n{}", body.len(), body).unwrap();
-        self.stdin.flush().unwrap();
-    }
-
-    fn notify(&mut self, method: &str, params: Value) {
-        self.send(json!({"jsonrpc": "2.0", "method": method, "params": params}));
-    }
-
-    fn request(&mut self, method: &str, params: Value) -> Value {
-        let id = self.next_id;
-        self.next_id += 1;
-        self.send(json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
-        let v = self.wait(Duration::from_secs(60), |v| v.get("id") == Some(&json!(id)) && v.get("method").is_none());
-        v.get("result").cloned().unwrap_or(Value::Null)
-    }
-
-    /// Waits for a message that matches, answering the server's own requests as it goes.
-    fn wait(&mut self, timeout: Duration, pred: impl Fn(&Value) -> bool) -> Value {
-        if let Some(i) = self.seen.iter().position(&pred) {
-            return self.seen.remove(i);
-        }
-        let deadline = Instant::now() + timeout;
-        loop {
-            let left = deadline.saturating_duration_since(Instant::now());
-            let v = self.rx.recv_timeout(left).unwrap_or_else(|_| panic!("timed out; saw {:#?}", self.seen));
-            // Server-to-client requests, like workspace/codeLens/refresh.
-            if v.get("id").is_some() && v.get("method").is_some() {
-                let id = v["id"].clone();
-                self.send(json!({"jsonrpc": "2.0", "id": id, "result": null}));
-                continue;
-            }
-            if pred(&v) {
-                return v;
-            }
-            self.seen.push(v);
-        }
-    }
-
-    /// The next status that ends a proof run: `proved`, `failed` or `error`.
-    fn proof_done(&mut self) -> Value {
-        self.wait(Duration::from_secs(600), |v| {
-            v["method"] == "rattle/status" && matches!(v["params"]["state"].as_str(), Some("proved" | "failed" | "error"))
-        })
-    }
-
-    /// The next diagnostics for this file.
-    fn diagnostics(&mut self, uri: &str, timeout: Duration) -> Vec<Value> {
-        let u = uri.to_string();
-        let v = self.wait(timeout, move |v| v["method"] == "textDocument/publishDiagnostics" && v["params"]["uri"] == u.as_str());
-        v["params"]["diagnostics"].as_array().cloned().unwrap_or_default()
-    }
-
-    /// The diagnostics that the server last published for this file, among those already seen.
-    /// A proof run publishes before it sends its final status, so after `proof_done` this is the run's.
-    fn latest_diagnostics(&mut self, uri: &str) -> Vec<Value> {
-        let v = self
-            .seen
-            .iter()
-            .rev()
-            .find(|v| v["method"] == "textDocument/publishDiagnostics" && v["params"]["uri"] == uri)
-            .cloned()
-            .unwrap_or_else(|| panic!("no diagnostics for {uri}; saw {:#?}", self.seen));
-        self.seen.clear();
-        v["params"]["diagnostics"].as_array().cloned().unwrap_or_default()
-    }
-
-    fn drain(&mut self) {
-        while let Ok(v) = self.rx.recv_timeout(Duration::from_millis(200)) {
-            if v.get("id").is_some() && v.get("method").is_some() {
-                let id = v["id"].clone();
-                self.send(json!({"jsonrpc": "2.0", "id": id, "result": null}));
-            }
-        }
-        self.seen.clear();
-    }
-
-    fn init(&mut self, root: &Path) {
-        let r = self.request(
-            "initialize",
-            json!({
-                "processId": null,
-                "rootUri": format!("file://{}", root.display()),
-                "capabilities": {},
-                "initializationOptions": {"bazel": bazel(), "niceness": 10, "timeoutSecs": 600}
-            }),
-        );
-        assert_eq!(r["serverInfo"]["name"], "rattle-ls");
-        self.notify("initialized", json!({}));
-    }
-
-    fn open(&mut self, uri: &str, text: &str) {
-        self.notify("textDocument/didOpen", json!({"textDocument": {"uri": uri, "languageId": "rattle", "version": 1, "text": text}}));
-    }
-
-    fn change(&mut self, uri: &str, version: i64, text: &str) {
-        self.notify("textDocument/didChange", json!({"textDocument": {"uri": uri, "version": version}, "contentChanges": [{"text": text}]}));
-    }
-
-    fn save(&mut self, uri: &str) {
-        self.notify("textDocument/didSave", json!({"textDocument": {"uri": uri}}));
-    }
-}
-
-impl Drop for Lsp {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
-fn uri(p: &Path) -> String {
-    format!("file://{}", std::fs::canonicalize(p).unwrap().display())
-}
-
-fn range(d: &Value) -> (u64, u64, u64, u64) {
-    let r = &d["range"];
-    (
-        r["start"]["line"].as_u64().unwrap(),
-        r["start"]["character"].as_u64().unwrap(),
-        r["end"]["line"].as_u64().unwrap(),
-        r["end"]["character"].as_u64().unwrap(),
-    )
-}
+use common::*;
+use serde_json::json;
 
 #[test]
 fn hover_symbols_definition_and_typing_errors() {
@@ -367,14 +124,6 @@ fn std_hover_from_an_external_module() {
     }
 }
 
-struct RemoveOnDrop(PathBuf);
-
-impl Drop for RemoveOnDrop {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 #[test]
 fn proof_goals_on_save() {
     let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
@@ -466,4 +215,118 @@ fn lint_rules_on_open_files() {
     lsp.change(&u, 2, &text.replace("result ≡ n+1", "result ≡ n + 1"));
     let diags = lsp.diagnostics(&u, Duration::from_secs(30));
     assert!(diags.iter().all(|d| d["code"] != "spaceless-operator"));
+}
+
+/// The titles of a file's lenses, by the line that each stands on (1-based).
+fn lenses(lsp: &mut Lsp, u: &str) -> Vec<(u64, String)> {
+    let r = lsp.request("textDocument/codeLens", json!({"textDocument": {"uri": u}}));
+    r.as_array().unwrap().iter().map(|l| (l["range"]["start"]["line"].as_u64().unwrap() + 1, l["command"]["title"].as_str().unwrap().to_string())).collect()
+}
+
+fn goals_of(lsp: &mut Lsp) -> serde_json::Value {
+    lsp.wait(Duration::from_secs(600), |v| v["method"] == "rattle/goals")["params"].clone()
+}
+
+/// The compiler names a method `impl-Account-add`. Up to 0.1.3 the lens looked for `add`, found no
+/// goal by that name, and said "proved" over a method with an open goal. It said so of a module
+/// that the rule leaves out of its theorem, too.
+#[test]
+fn a_method_with_goals_is_not_proved() {
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(rattle) = rattle_src() else { return };
+    let pkg = Package::of(&rattle, "accounts", "methods");
+    let main = pkg.main();
+    let u = uri(&main);
+    let text = std::fs::read_to_string(&main).unwrap();
+    let mut lsp = Lsp::start();
+    lsp.init(&rattle);
+    lsp.open(&u, &text);
+    assert_eq!(lenses(&mut lsp, &u)[0], (15, "▶ prove".into()));
+    lsp.save(&u);
+    let goals = goals_of(&mut lsp);
+    let done = lsp.proof_done();
+    assert_eq!((done["params"]["state"].as_str().unwrap(), done["params"]["goals"].as_u64().unwrap()), ("failed", 2), "{done:#}");
+    let titles = lenses(&mut lsp, &u);
+    let want = [(15, "✗ 1 goal not proved"), (23, "✗ 1 goal not proved"), (30, "✓ proved (trial)"), (36, "✓ proved (trial)")];
+    assert_eq!(titles, want.map(|(l, t)| (l, t.to_string())));
+    let raw = uri(&pkg.dir.join("src/raw.rt"));
+    assert_eq!(lenses(&mut lsp, &raw), [(3, "not proved: the rule lists this module in `unproved`".to_string())]);
+    let hover = lsp.request("textDocument/hover", json!({"textDocument": {"uri": u}, "position": {"line": 14, "character": 12}}));
+    assert!(hover["contents"]["value"].as_str().unwrap().contains("✗ 1 goal not proved"), "{hover:#}");
+
+    // The panel's data: the functions with goals first, each goal where it was made.
+    assert_eq!(goals["name"], json!(pkg.name));
+    let f = goals["functions"].as_array().unwrap();
+    let names: Vec<&str> = f.iter().map(|f| f["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["Account::add", "deposit", "fee", "main"]);
+    assert_eq!(f[0]["compilerName"], "impl-Account-add");
+    assert_eq!(f[0]["location"]["range"]["start"], json!({"line": 14, "character": 11}));
+    let goal = &f[0]["goals"][0];
+    assert_eq!(goal["name"], "overflow_add-result");
+    assert_eq!(goal["statement"], "(args.self.cents + args.amount) < (2 ^ 32)");
+    assert_eq!(goal["location"]["range"]["start"], json!({"line": 17, "character": 8}));
+    assert!(goal["notes"].as_array().unwrap().iter().any(|n| n.as_str().unwrap().contains("4294967295")));
+    assert!(!f[0]["facts"].as_array().unwrap().is_empty());
+
+    // Fix `deposit`, and check it alone: the other function's goal stays, unchecked.
+    let fixed = text.replace("pub fn deposit(balance: u32, amount: u32) -> u32\n", "pub fn deposit(balance: u32, amount: u32) -> u32\n    requires fits { balance + amount < 2 ^ 32 }\n");
+    std::fs::write(&main, &fixed).unwrap();
+    lsp.drain();
+    lsp.change(&u, 2, &fixed);
+    lsp.request("rattle/prove", json!({"uri": u, "function": "deposit"}));
+    let goals = goals_of(&mut lsp);
+    let done = lsp.proof_done();
+    assert_eq!(done["params"]["goals"], 1);
+    let status = |goals: &serde_json::Value| goals["functions"].as_array().unwrap().iter().map(|f| format!("{} {}", f["name"].as_str().unwrap(), f["status"].as_str().unwrap())).collect::<Vec<_>>();
+    assert_eq!(status(&goals), ["Account::add open", "deposit proved", "fee proved", "main proved"]);
+    let diags = lsp.latest_diagnostics(&u);
+    let open: Vec<_> = diags.iter().filter(|d| d["code"] == "unproved-goal").collect();
+    assert_eq!(open.len(), 1);
+    assert_eq!(range(open[0]).0, 17);
+
+    // A name that the compiler doesn't have falls back to the whole crate.
+    lsp.drain();
+    lsp.request("rattle/prove", json!({"uri": u, "function": "no-such-function"}));
+    assert_eq!(status(&goals_of(&mut lsp)).len(), 4);
+    assert_eq!(lsp.proof_done()["params"]["goals"], 1);
+}
+
+/// Saving a proof checks the crate again.
+#[test]
+fn saving_an_antt_file_proves_the_crate() {
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(rattle) = rattle_src() else { return };
+    let pkg = Package::new(&rattle, "anttsave");
+    let proofs = pkg.dir.join("proofs/Lib.antt");
+    let u = uri(&proofs);
+    let mut lsp = Lsp::start();
+    lsp.init(&rattle);
+    lsp.notify("textDocument/didOpen", json!({"textDocument": {"uri": u, "languageId": "antt", "version": 1, "text": std::fs::read_to_string(&proofs).unwrap()}}));
+    lsp.save(&u);
+    assert_eq!(lsp.proof_done()["params"]["state"], "proved");
+}
+
+/// With Rattle's own formatter, from the checkout. A file that it refuses stays as it is.
+#[test]
+fn formats_with_rattles_formatter() {
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(rattle) = rattle_src() else { return };
+    let pkg = Package::new(&rattle, "format");
+    let main = pkg.main();
+    let u = uri(&main);
+    let good = std::fs::read_to_string(&main).unwrap();
+    let mut lsp = Lsp::start();
+    lsp.init(&rattle);
+    let format = |lsp: &mut Lsp| lsp.request("textDocument/formatting", json!({"textDocument": {"uri": u}, "options": {"tabSize": 4, "insertSpaces": true}}));
+    lsp.open(&u, &good);
+    assert_eq!(format(&mut lsp), json!([]), "the fixture is formatted already");
+    // Of the editor's text, not the file on disk; and only the lines that change.
+    let messy = good.replace("    let mut low = 0;\n", "  let mut   low=0;\n");
+    lsp.change(&u, 2, &messy);
+    assert_eq!(format(&mut lsp), json!([{"range": {"start": {"line": 13, "character": 0}, "end": {"line": 14, "character": 0}}, "newText": "    let mut low = 0;\n"}]));
+    assert_eq!(std::fs::read_to_string(&main).unwrap(), good);
+    lsp.change(&u, 3, &good.replace("while low < high {", "while low < {{"));
+    assert!(format(&mut lsp).is_null());
+    lsp.wait_quiet();
+    assert!(!lsp.seen.iter().any(|v| v["method"] == "window/showMessage"), "a syntax error is no popup");
 }

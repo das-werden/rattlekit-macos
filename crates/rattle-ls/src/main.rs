@@ -3,10 +3,15 @@
 //! - On save, it runs the crate's proof check (`bazel run //pkg:name.dev` by default) and shows each
 //!   open goal on the code that made it, with the goal's statement.
 //! - As you type, it runs `rattle build --unproved` on a copy of the crate, for syntax and type errors.
-//! - Hover shows a function's contract; it also has an outline, go-to-definition and per-function
-//!   code lenses that say whether the last check proved it.
+//! - Hover shows a function's contract; it also has completions, signature help, an outline,
+//!   go-to-definition and per-function code lenses that say whether the last check proved it.
+//! - It formats a file with Rattle's own formatter.
+//! - `rattle/goals` tells a client the open goals of each function, for a panel.
 
+mod complete;
+mod cursor;
 mod index;
+mod proofs;
 mod server;
 mod text;
 
