@@ -29,6 +29,11 @@ need(files.some((f) => /^extension\/readme\.md$/i.test(f)), "README.md must be i
 need(pkg.icon && files.includes(`extension/${pkg.icon}`), "icon must be in the package");
 need(pkg.displayName && pkg.displayName.includes("unofficial"), "the display name must say it is unofficial");
 need(files.includes("extension/NOTICE"), "NOTICE must be in the package");
+// MIT, ISC and Unicode-3.0 all ask for their text to go with the software.
+const licenses = files.includes("extension/THIRD_PARTY_LICENSES.txt") ? execFileSync("unzip", ["-p", vsix, "extension/THIRD_PARTY_LICENSES.txt"], { encoding: "utf8" }) : "";
+for (const name of ["vscode-languageclient", "vscode-jsonrpc", "minimatch", "semver", "tokio", "tower-lsp", "icu_properties", "musl", "Rust's standard library"]) {
+  need(licenses.includes(`\n${name} `), `THIRD_PARTY_LICENSES.txt must have the license of ${name}`);
+}
 need(!/anthropic/i.test(pkg.publisher), "publisher must not suggest Anthropic");
 
 // The package is the one the sources describe.

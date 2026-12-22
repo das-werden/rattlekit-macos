@@ -8,3 +8,4 @@ node_modules/
 /editors/zed/target/
 /editors/vscode/syntaxes/
 /dist
+/editors/vscode/THIRD_PARTY_LICENSES.txt

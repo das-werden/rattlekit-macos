@@ -83,12 +83,15 @@ cd "$ext"
 npm ci --ignore-scripts --no-audit --no-fund
 npm test
 npm run -s build
+# The licenses of what the lock files bring in, which have to go with it.
+node "$root/scripts/licenses.mjs" --check
 package_one() {
   local p=$1 bin=$2 work vsix
   work=$(mktemp -d)
   git -C "$root" ls-files -z editors/vscode | (cd "$root" && xargs -0 cp --parents -t "$work")
   # What the build made, and the grammars that it copies from ../textmate.
   cp -r "$root/editors/textmate" "$work/editors/"
+  cp "$root/THIRD_PARTY_LICENSES.txt" "$work/"
   cd "$work/editors/vscode"
   ln -s "$ext/node_modules" node_modules
   mkdir server
@@ -109,13 +112,13 @@ for p in "${platforms[@]}"; do
 done
 for pid in "${pids[@]}"; do wait "$pid" || die "packaging failed"; done
 
-# ---- The archives for a release: both programs, the license and the notice.
+# ---- The archives for a release: both programs and the licenses.
 echo "==> archives"
 for t in $(printf '%s\n' "${platforms[@]}" | while read -r p; do echo "${rust[$p]}"; done | sort -u); do
   name="rattlekit-$version-$t"
   work=$(mktemp -d)
   mkdir "$work/$name"
-  cp "$root/LICENSE" "$root/NOTICE" "$work/$name/"
+  cp "$root/LICENSE" "$root/NOTICE" "$root/THIRD_PARTY_LICENSES.txt" "$work/$name/"
   case "$t" in
     *windows*)
       cp "$(release_of "$t")/"rattle-{ls,lint}.exe "$work/$name/"
