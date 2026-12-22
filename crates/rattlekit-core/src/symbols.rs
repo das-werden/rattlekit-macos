@@ -226,7 +226,7 @@ mod tests {
         assert_eq!(texts.len(), SYMBOLS.len());
     }
 
-    /// Every sign that at least two `.antt` files of Rattle 3237c1496 have (of about 17,000), and
+    /// Every sign that at least three `.antt` files of Rattle 3237c1496 have (of about 17,000), and
     /// those of its contracts.
     #[test]
     fn covers_what_rattle_uses() {
