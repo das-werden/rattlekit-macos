@@ -26,12 +26,30 @@ New:
 
 Fixed:
 
-- **A method with open goals was shown as proved.** The line above `Account::add` said `✓ proved`
-  while its goal was open, because the compiler calls it `impl-Account-add`. The goal itself was
-  underlined, and the status bar counted it. Functions in a module that the rule lists in `unproved`,
-  and crates with `proved = False`, were shown as proved too; now they say that they are not. So were
-  `#[test]` functions in `dev` mode, which leaves them out, and any function that you had edited since
-  its proof.
+- **"Proved" was said of code that no proof covered, or no longer did.** It took every function with
+  no goal in the output for a proved one. Now it needs the check's own word for this crate, the
+  compiler's own list of functions, and every file that the crate rests on unchanged; if one is
+  missing, the function says "not checked" and why, or offers to prove it. The cases found, all in
+  0.1.3 too:
+  - methods and other functions in an `impl` with open goals, since the compiler names them
+    `impl-Account-add`; and one of `impl T for Few` and `impl T for &Few`;
+  - functions in a module that the rule leaves `unproved`, and crates with `proved = False`, also when
+    BUILD.bazel has a comment above that line, single quotes, or a constant or a macro for the value;
+  - a binary whose package also has a library: only the library was checked. Each crate of a package
+    now has its own check;
+  - functions in a file that no `mod` names or that a `#[cfg]` leaves out, and `#[test]` functions;
+  - in `build` mode, a crate that wasn't checked because one below it failed;
+  - after an edit to the function, to a `const fn` that it uses, to an open `.antt` file or to another
+    crate that it depends on, and after a check that timed out. The line above the function, the panel
+    and the status bar now change together.
+- **Deleting the name in `impl Account {` stopped the server**, and after three times the extension was
+  left off. So did an unclosed clause at the end of a file.
+- **A rule in BUILD.bazel with `../` in its name could delete a folder outside the workspace** when a
+  file of it was opened. Such names are refused, and the copies are in a private folder of their own.
+- Errors as you type ran one compiler for each pause, all at once, and left copies of your code in the
+  temporary folder. Now there is one at a time, and nothing stays.
+- Two crates with the same label in different folders mixed up their goals.
+- One invalid setting made the server ignore all the others. Now it ignores that one, and says so.
 - Goals in code that a macro or a derive wrote were not counted.
 - **Errors as you type never showed in VS Code** unless `rattle.compiler` was set.
 - Saving again while a proof ran could bring the server down, and left the old prover running in the
@@ -40,6 +58,8 @@ Fixed:
 - A crate with `proves_on_build = False` was called proved in `build` mode, though such a build proves
   nothing. It is now checked with its `.dev` target.
 - Turning `rattle.lint` or `rattle.checkOnChange` off removes their problems at once.
+- The package now has the licenses of the libraries inside it, in THIRD_PARTY_LICENSES.txt, and NOTICE
+  gives the right one for tokio (MIT).
 - VS Code no longer draws a box around signs such as `×` and `∗` that AnTT uses. It still does around
   any other letter that looks like an ASCII one.
 
