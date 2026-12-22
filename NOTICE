@@ -15,6 +15,18 @@ It includes or adapts the following work by Anthropic PBC, under the Apache Lice
 - tree-sitter-antt/: AnTT's tree-sitter grammar (antt/editors/tree-sitter) with words.json, which
   tree-sitter-rattle injects into contracts; and the AnTT rules in tree-sitter-rattle/src/scanner.c.
 - tests/fixtures/sorted_search follows the templates in Rattle's skills/rattle/SKILL.md.
+- crates/rattlekit-core/data/std.rt (inside rattle-ls): the public signatures, contracts and first
+  paragraphs of documentation of Rattle's standard library (rattle/library) at commit 3237c1496,
+  without bodies or private items. Rattle ported some of those files from the work below, which is
+  licensed under Apache-2.0 or MIT, and used here under the Apache License 2.0; the line above each
+  file's part of std.rt says which. Rattle's own NOTICE has the full account.
+    rust: Rust's standard library, Copyright (c) The Rust Project Contributors
+    hashbrown, Copyright (c) 2016 Amanieu d'Antras
+    equivalent, Copyright (c) 2016--2023
+    bstr, Copyright (c) 2018-2019 Andrew Gallant
+    wyhash, Copyright (C) 2019-2025 Diego Barrios Romero
+    once_cell (https://github.com/matklad/once_cell)
+    allocator-api2 (https://github.com/zakarumych/allocator-api2)
 - Goal names, clause keywords and the lint rules' descriptions follow Rattle's documentation
   (rattle/docs/GUIDE.md, REFERENCE.md, THREAT_MODEL.md and
   rattle/compiler/proving/derivation/README.md).
