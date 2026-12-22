@@ -46,6 +46,12 @@ test("two crates get a row each", () => {
   assert.deepEqual([b.label, b.description, b.children[0].label], ["x", "proved (build, 1.2 s)", "Proved"]);
 });
 
+test("a function that changed since its proof is not under the proved ones", () => {
+  const stale = { ...crate, state: "partly", functions: [{ ...crate.functions[1], status: "changed" }, { ...crate.functions[1], name: "tax" }] };
+  assert.deepEqual(rows([stale]).map((r) => [r.label, r.description, r.children[0].label]), [["Changed since their proof", "1", "fee"], ["Proved in a trial", "1", "tax"]]);
+  assert.equal(summary(stale), "not all proved yet");
+});
+
 test("what the panel says of a crate", () => {
   assert.equal(summary({ ...crate, functions: [], errors: 2 }), "2 errors: see Problems");
   assert.equal(summary({ ...crate, functions: [], state: "built" }), "built, not proved");

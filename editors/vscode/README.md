@@ -81,6 +81,9 @@ The language server, `rattle-ls`, is in the extension.
 - `dev` mode is a trial, not a verdict: only `bazel build` proves the whole program. Proving one
   function takes the contracts of those that it calls as they are, and also runs any function whose
   name starts the same.
+- "Proved" is said of the text that was proved. Edit a function, and it says that it changed; edit a
+  contract, a type, `specs/` or `proofs/`, and so does the rest of the crate. A `dev` trial leaves out
+  `#[test]` functions.
 - Completions, hover and go to definition are syntactic: they know a variable's type only when its
   declaration shows it. With no Rattle checkout, the standard library is a copy of its public
   signatures at Rattle commit 3237c1496, and go to definition doesn't lead into it.

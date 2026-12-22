@@ -29,7 +29,10 @@ Fixed:
 - **A method with open goals was shown as proved.** The line above `Account::add` said `✓ proved`
   while its goal was open, because the compiler calls it `impl-Account-add`. The goal itself was
   underlined, and the status bar counted it. Functions in a module that the rule lists in `unproved`,
-  and crates with `proved = False`, were shown as proved too; now they say that they are not.
+  and crates with `proved = False`, were shown as proved too; now they say that they are not. So were
+  `#[test]` functions in `dev` mode, which leaves them out, and any function that you had edited since
+  its proof.
+- Goals in code that a macro or a derive wrote were not counted.
 - **Errors as you type never showed in VS Code** unless `rattle.compiler` was set.
 - Saving again while a proof ran could bring the server down, and left the old prover running in the
   background, where it held up the next proof. Now the old one stops, all of it.

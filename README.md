@@ -58,7 +58,7 @@ longer holds, and rattle-ls puts that refusal on the `return`, with the goal's s
 |---|---|---|
 | You save a `.rt` or an `.antt` file | `bazel run //pkg:name.dev` (a cached proof trial, ~2 s for a small crate) or, with `proofMode = "build"`, `bazel build //pkg:name` | each goal that the tactic doesn't prove, as an error on its line, with the goal's name and statement, and the stub the compiler suggests for `proofs/` |
 | You type | `rattle build --unproved` on a copy of the crate with your unsaved buffers (~70 ms) | syntax and type errors |
-| You ask for one function (its code lens, its row in the panel) | `bazel run //pkg:name.dev -- --only FUNCTION --no-callees` | that function's goals; the others stay as they were |
+| You ask for one function (its code lens, its row in the panel) | `bazel run //pkg:name.dev -- --only FUNCTION --no-callees` | that function's goals; the others stay as they were, and one whose proof may rest on your edit says so |
 | You hover, or type a name or a call | its own outline of the crate and of Rattle's standard library | the function's signature, clauses and marks; completions |
 | You format | `rattle_format`, from your Rattle checkout, on a copy | the lines that change |
 
@@ -282,6 +282,9 @@ contracts yet) and test fixtures that break rules on purpose; the clause rules
   its declaration shows it, so a method call may offer several candidates.
 - **One function's check takes the others' contracts as they are**, and also covers functions whose
   names start the same, since the compiler takes a prefix.
+- **"Proved" goes away when you edit.** It is said of the text that was proved: a change in a
+  function's body takes back its own, and one in a contract, a type, `specs/` or `proofs/` takes back
+  the crate's. A `dev` trial leaves out `#[test]` functions, so they never get it there.
 - **Saving while a proof runs restarts it.** Rattle's threat model warns that editing during a
   build can leave a result about the earlier text; rattle-ls kills the old run first, but a
   verdict you rely on should come from a clean `bazel build`.

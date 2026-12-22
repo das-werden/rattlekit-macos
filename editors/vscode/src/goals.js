@@ -50,6 +50,7 @@ function summary(crate) {
   const how = `${crate.mode}, ${crate.seconds.toFixed(1)} s`;
   if (open) return `${plural(open, "goal")} open (${how})`;
   if (crate.errors) return `${plural(crate.errors, "error")}: see Problems`;
+  if (crate.state === "partly") return "not all proved yet";
   if (crate.state === "built") return "built, not proved";
   if (crate.state === "error") return "the check failed: see the output";
   return `proved (${how})`;
@@ -58,7 +59,8 @@ function summary(crate) {
 /** @param {Crate} crate */
 function functionRows(crate) {
   const open = crate.functions.filter((f) => f.status === "open");
-  const proved = crate.functions.filter((f) => f.status !== "open");
+  const proved = crate.functions.filter((f) => f.status === "proved");
+  const changed = crate.functions.filter((f) => f.status === "changed");
   const out = open.map((f) => ({
     kind: "open",
     label: f.name,
@@ -73,6 +75,16 @@ function functionRows(crate) {
         : []),
     ],
   }));
+  if (changed.length) {
+    out.push({
+      kind: "changed",
+      label: "Changed since their proof",
+      description: String(changed.length),
+      tooltip: "Their text, or a contract, a type or a proof of the crate that they may rest on, is not the one that was proved.",
+      expanded: false,
+      children: changed.map((f) => ({ kind: "stale", label: f.name, location: f.location, fn: f, children: [] })),
+    });
+  }
   if (proved.length) {
     out.push({
       kind: "group",
@@ -106,6 +118,8 @@ const ICONS = {
   open: ["error", "testing.iconFailed"],
   proved: ["pass", "testing.iconPassed"],
   group: ["pass-filled", "testing.iconPassed"],
+  changed: ["history", "editorWarning.foreground"],
+  stale: ["history"],
   crate: ["package"],
   goal: ["target", "testing.iconFailed"],
   statement: ["symbol-operator"],
