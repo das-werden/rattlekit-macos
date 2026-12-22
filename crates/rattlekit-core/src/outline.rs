@@ -38,6 +38,9 @@ pub enum ItemKind {
     GhostMember,
     Use,
     ExternCrate,
+    /// A named field of a struct or union.
+    Field,
+    Variant,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -158,6 +161,14 @@ impl Item {
     /// The signature and its clauses, as a reader would want them in a hover.
     pub fn contract_text(&self) -> String {
         self.contract_text_folded(usize::MAX)
+    }
+
+    /// The marks that say what the function promises, its signature and its clauses.
+    pub fn contract_text_marks(&self) -> String {
+        const MARKS: [&str; 5] = ["total", "never_panics", "partial", "unconfined", "may_dangle"];
+        let mut marked = self.clone();
+        marked.attrs.retain(|a| MARKS.contains(&a.name.as_str()));
+        marked.contract_text()
     }
 
     /// The same, with each `spec` clause longer than `max` characters shown as `spec { … }`.
@@ -771,6 +782,7 @@ impl<'a> Parser<'a> {
                             }
                         }
                     }
+                    item.children = members(self.src, &toks, kind == ItemKind::Enum);
                     break;
                 }
                 Kind::CloseBrace => break,
@@ -910,6 +922,91 @@ impl<'a> Parser<'a> {
     }
 }
 
+/// The variants of an enum, or the named fields of a struct or union, from the tokens inside its
+/// braces. Ghost fields are clauses, not fields.
+fn members(src: &str, toks: &[Token], variants: bool) -> Vec<Item> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    for part in split_at_commas(src, toks) {
+        let part_toks = &toks[start..start + part];
+        start += part + 1;
+        // Past attributes and visibility.
+        let mut i = 0;
+        loop {
+            let text = |k: usize| part_toks.get(k).map(|t| t.text(src)).unwrap_or("");
+            if text(i) == "#" && text(i + 1) == "[" {
+                i = close_of(part_toks, i + 1);
+            } else if text(i) == "pub" || text(i) == "pin" {
+                i += 1;
+                if text(i) == "(" {
+                    i = close_of(part_toks, i);
+                }
+            } else {
+                break;
+            }
+        }
+        let Some(name) = part_toks.get(i).filter(|t| t.kind == Kind::Ident) else { continue };
+        let is_field = part_toks.get(i + 1).is_some_and(|t| t.text(src) == ":");
+        if name.text(src) == "ghost" || (!variants && !is_field) {
+            continue;
+        }
+        let end = part_toks.last().map(|t| t.end).unwrap_or(name.end);
+        let mut item = Item::new(if variants { ItemKind::Variant } else { ItemKind::Field }, name.start);
+        item.name = name.text(src).to_string();
+        item.name_span = Span::new(name.start, name.end);
+        item.span = Span::new(name.start, end);
+        item.signature = normalize_space(&src[name.start..end]);
+        out.push(item);
+    }
+    out
+}
+
+/// The index just past the bracket that closes the one at `open`.
+fn close_of(toks: &[Token], open: usize) -> usize {
+    let mut depth = 0i32;
+    for (k, t) in toks.iter().enumerate().skip(open) {
+        match t.kind {
+            Kind::OpenBrace | Kind::OpenParen | Kind::OpenBracket => depth += 1,
+            Kind::CloseBrace | Kind::CloseParen | Kind::CloseBracket => {
+                depth -= 1;
+                if depth == 0 {
+                    return k + 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    toks.len()
+}
+
+/// The number of tokens in each part between commas that are in no bracket, `<..>` included.
+pub(crate) fn split_at_commas(src: &str, toks: &[Token]) -> Vec<usize> {
+    let mut parts = Vec::new();
+    let (mut depth, mut angles, mut len) = (0i32, 0i32, 0usize);
+    for t in toks {
+        match t.kind {
+            Kind::OpenBrace | Kind::OpenParen | Kind::OpenBracket => depth += 1,
+            Kind::CloseBrace | Kind::CloseParen | Kind::CloseBracket => depth -= 1,
+            Kind::Punct if depth == 0 => match t.text(src) {
+                "<" => angles += 1,
+                ">" => angles = (angles - 1).max(0),
+                "," if angles == 0 => {
+                    parts.push(len);
+                    len = 0;
+                    continue;
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+        len += 1;
+    }
+    if len > 0 {
+        parts.push(len);
+    }
+    parts
+}
+
 pub fn normalize_space(text: &str) -> String {
     // Drop line comments, then collapse runs of white space.
     let without: String = text
@@ -995,6 +1092,18 @@ extern "C" {
         assert_eq!(abs.abi.as_deref(), Some("C"));
         assert!(abs.body.is_none());
         assert_eq!(abs.clauses.len(), 1);
+    }
+
+    #[test]
+    fn reads_fields_and_variants() {
+        let src = "pub struct Account<T> {\n    #[a(b, c)]\n    pub(crate) cents: u32,\n    names: Map<u8, Vec<T>>,\n    ghost ok: { cents < 9 },\n}\npub enum Shape { Dot, Line(u8, u8), Box { w: u8, h: u8 }, Last = 3 }\npub struct Pair(u8, u8);";
+        let o = parse(src);
+        let names = |i: &Item| i.children.iter().map(|c| c.signature.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&o.items[0]), ["cents: u32", "names: Map<u8, Vec<T>>"]);
+        assert_eq!(names(&o.items[1]), ["Dot", "Line(u8, u8)", "Box { w: u8, h: u8 }", "Last = 3"]);
+        assert!(o.items[1].children.iter().all(|c| c.kind == ItemKind::Variant));
+        assert!(o.items[2].children.is_empty());
+        assert_eq!(o.items[0].clauses[0].name.as_deref(), Some("ok"));
     }
 
     #[test]

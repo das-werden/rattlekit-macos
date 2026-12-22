@@ -198,7 +198,7 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let root = std::fs::canonicalize(&opts.root).unwrap_or(opts.root.clone());
+    let root = project::canonical(&opts.root);
     let mut files = Vec::new();
     for p in &opts.paths {
         if !p.exists() {
@@ -215,11 +215,11 @@ fn main() -> ExitCode {
     let mut lines_read = 0usize;
 
     // Links can lead out of the given paths (Rattle links AnTT's folders in); lint only what is inside.
-    let roots: Vec<PathBuf> = opts.paths.iter().map(|p| std::fs::canonicalize(p).unwrap_or(p.clone())).collect();
+    let roots: Vec<PathBuf> = opts.paths.iter().map(|p| project::canonical(p)).collect();
     let mut seen = std::collections::HashSet::new();
     for file in &files {
         let Some(kind) = kind_of(file) else { continue };
-        let file = std::fs::canonicalize(file).unwrap_or(file.clone());
+        let file = project::canonical(file);
         if !roots.iter().any(|r| file.starts_with(r)) || !seen.insert(file.clone()) {
             continue;
         }
@@ -257,7 +257,7 @@ fn main() -> ExitCode {
         let module_root = opts
             .module_root
             .clone()
-            .or_else(|| opts.paths.first().and_then(|p| project::module_root(&std::fs::canonicalize(p).unwrap_or(p.clone()))))
+            .or_else(|| opts.paths.first().and_then(|p| project::module_root(&project::canonical(p))))
             .unwrap_or_else(|| PathBuf::from("."));
         findings.extend(proof_findings(&compiler::parse(&text), &module_root));
     } else if opts.proofs != "none" {

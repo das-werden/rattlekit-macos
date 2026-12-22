@@ -29,6 +29,22 @@ pub struct Rule {
     pub attr_spans: Vec<(String, Span)>,
 }
 
+/// The path with its links resolved, in the form that editors and Bazel write it: on Windows,
+/// `C:\x` rather than `\\?\C:\x`. A path that doesn't exist is returned as it is.
+pub fn canonical(path: &Path) -> PathBuf {
+    let Ok(real) = std::fs::canonicalize(path) else { return path.to_path_buf() };
+    if cfg!(windows) {
+        let text = real.to_string_lossy();
+        if let Some(share) = text.strip_prefix(r"\\?\UNC\") {
+            return PathBuf::from(format!(r"\\{share}"));
+        }
+        if let Some(plain) = text.strip_prefix(r"\\?\") {
+            return PathBuf::from(plain);
+        }
+    }
+    real
+}
+
 pub fn find_up(start: &Path, names: &[&str]) -> Option<PathBuf> {
     let mut dir = if start.is_dir() { Some(start) } else { start.parent() };
     while let Some(d) = dir {
@@ -290,7 +306,7 @@ pub struct Crate {
 
 impl Crate {
     pub fn locate(file: &Path) -> Option<Crate> {
-        let file = std::fs::canonicalize(file).unwrap_or_else(|_| file.to_path_buf());
+        let file = canonical(file);
         let module_root = module_root(&file)?;
         let package = package_dir(&file, &module_root)?;
         let build = std::fs::read_to_string(build_file(&package)?).ok()?;
@@ -345,7 +361,7 @@ impl Crate {
         let module = std::fs::read_to_string(self.module_root.join("MODULE.bazel")).ok()?;
         let path = local_path_override(&module, "rattle")?;
         let p = self.module_root.join(path); // An absolute path replaces the root.
-        Some(std::fs::canonicalize(&p).unwrap_or(p))
+        Some(canonical(&p))
     }
 
     /// Whether every dependency is part of Rattle's standard library.
@@ -383,22 +399,75 @@ impl Command {
 
 pub fn proof_command(krate: &Crate, mode: &ProofMode, bazel: &str, extra: &[String]) -> Command {
     let mut args = Vec::new();
-    let dev_available = !krate.rule.unproved;
-    match (mode, dev_available) {
-        (ProofMode::Dev, true) => {
-            args.push("run".into());
-            args.push("--color=no".into());
-            args.extend(extra.iter().cloned());
-            args.push(format!("{}.dev", krate.label()));
-        }
-        _ => {
-            args.push("build".into());
-            args.push("--color=no".into());
-            args.extend(extra.iter().cloned());
-            args.push(krate.label());
-        }
+    if effective_mode(krate, mode) == ProofMode::Dev {
+        args.push("run".into());
+        args.push("--color=no".into());
+        args.extend(extra.iter().cloned());
+        args.push(format!("{}.dev", krate.label()));
+    } else {
+        args.push("build".into());
+        args.push("--color=no".into());
+        args.extend(extra.iter().cloned());
+        args.push(krate.label());
     }
     Command { program: bazel.to_string(), args, cwd: krate.module_root.clone() }
+}
+
+/// How a crate is checked when this mode is asked for. A rule with `proved = False` has no `.dev`,
+/// and a build of one with `proves_on_build = False` proves nothing.
+pub fn effective_mode(krate: &Crate, mode: &ProofMode) -> ProofMode {
+    if krate.rule.unproved {
+        ProofMode::Build
+    } else if krate.rule.no_proofs_on_build {
+        ProofMode::Dev
+    } else {
+        mode.clone()
+    }
+}
+
+/// Rechecks only the functions whose names (as the compiler has them) start with `name`, taking the
+/// contracts of those that they call as they are. It is always a trial.
+pub fn function_command(krate: &Crate, name: &str, bazel: &str, extra: &[String]) -> Command {
+    let mut cmd = proof_command(krate, &ProofMode::Dev, bazel, extra);
+    cmd.args.extend(["--".into(), "--only".into(), name.to_string(), "--no-callees".into()]);
+    cmd
+}
+
+/// Rattle's formatter, `rattle_format FILE..`, which formats files in place: where Bazel leaves it
+/// in a checkout, and the command that builds it there.
+pub fn formatter(rattle_root: &Path, bazel: &str, extra: &[String]) -> (PathBuf, Command) {
+    let mut args = vec!["build".to_string(), "--color=no".into()];
+    args.extend(extra.iter().cloned());
+    args.push("//tools/format/cli:rattle_format".into());
+    (rattle_root.join("bazel-bin/tools/format/cli/rattle_format"), Command { program: bazel.to_string(), args, cwd: rattle_root.to_path_buf() })
+}
+
+/// Where Rattle's compiler and prover run.
+pub const PROOF_PLATFORM: &str = "x86-64 Linux";
+
+/// Why proofs can't run on this kind of computer, in one message, or `None` where they can.
+/// `os` and `arch` are as `std::env::consts` has them.
+pub fn no_proofs_here(os: &str, arch: &str) -> Option<String> {
+    if os == "linux" && arch == "x86_64" {
+        return None;
+    }
+    let name = match os {
+        "macos" => "macOS",
+        "windows" => "Windows",
+        "linux" => "Linux",
+        other => other,
+    };
+    let arch = match arch {
+        "x86_64" => "x86-64",
+        "aarch64" => "ARM64",
+        other => other,
+    };
+    let ways = if os == "windows" { "WSL, Remote SSH or a dev container" } else { "Remote SSH or an x86-64 dev container" };
+    let this = if os == "linux" { format!("{arch} {name}") } else { name.to_string() };
+    Some(format!(
+        "Rattle proves code only on {PROOF_PLATFORM}, and this is {this}. To prove this crate, open it through {ways}. \
+         Everything that needs no compiler works here: highlighting, hover, completions, go to definition and lint."
+    ))
 }
 
 /// The paths for a fast `rattle build --unproved` of an edited copy, if the setup allows one.
@@ -485,7 +554,7 @@ local_path_override(
         std::fs::create_dir_all(module.join("src")).unwrap();
         std::fs::write(
             module.join("MODULE.bazel"),
-            format!("module(name = \"app\")\nbazel_dep(name = \"rattle\")\nlocal_path_override(module_name = \"rattle\", path = \"{}\")\n", path_for(&rattle)),
+            format!("module(name = \"app\")\nbazel_dep(name = \"rattle\")\nlocal_path_override(module_name = \"rattle\", path = \"{}\")\n", path_for(&rattle).replace('\\', "/")),
         )
         .unwrap();
         std::fs::write(module.join("BUILD.bazel"), "rattle_binary(name = \"app\", deps = [\"@rattle//library/std\"])\n").unwrap();
@@ -502,13 +571,36 @@ local_path_override(
     fn rattle_root_of_an_external_module() {
         // An absolute path.
         let (base, rattle, krate) = external_module(|r| r.display().to_string());
-        assert_eq!(krate.rattle_root(), Some(std::fs::canonicalize(&rattle).unwrap()));
+        assert_eq!(krate.rattle_root(), Some(canonical(&rattle)));
         assert!(krate.depends_only_on_std());
         std::fs::remove_dir_all(base).unwrap();
         // A path relative to the module's folder, as Rattle's tests/outside has.
         let (base, rattle, krate) = external_module(|_| "../../checkout/rattle".into());
-        assert_eq!(krate.rattle_root(), Some(std::fs::canonicalize(&rattle).unwrap()));
+        assert_eq!(krate.rattle_root(), Some(canonical(&rattle)));
         std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn proof_commands() {
+        let (base, _, mut krate) = external_module(|r| r.display().to_string());
+        let show = |k: &Crate, m| proof_command(k, &m, "bazel", &["--config=ci".into()]).display();
+        assert_eq!(show(&krate, ProofMode::Dev), "bazel run --color=no --config=ci //:app.dev");
+        assert_eq!(show(&krate, ProofMode::Build), "bazel build --color=no --config=ci //:app");
+        assert_eq!(function_command(&krate, "impl-A-f", "bazel", &[]).display(), "bazel run --color=no //:app.dev -- --only impl-A-f --no-callees");
+        krate.rule.no_proofs_on_build = true;
+        assert_eq!(show(&krate, ProofMode::Build), "bazel run --color=no --config=ci //:app.dev");
+        krate.rule.unproved = true;
+        assert_eq!(show(&krate, ProofMode::Dev), "bazel build --color=no --config=ci //:app");
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn says_where_proofs_run() {
+        assert_eq!(no_proofs_here("linux", "x86_64"), None);
+        let mac = no_proofs_here("macos", "aarch64").unwrap();
+        assert!(mac.contains("only on x86-64 Linux, and this is macOS.") && mac.contains("Remote SSH") && !mac.contains("WSL"), "{mac}");
+        assert!(no_proofs_here("windows", "x86_64").unwrap().contains("WSL"));
+        assert!(no_proofs_here("linux", "aarch64").unwrap().contains("this is ARM64 Linux"));
     }
 
     #[test]

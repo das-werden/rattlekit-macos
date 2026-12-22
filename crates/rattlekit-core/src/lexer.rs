@@ -423,6 +423,16 @@ enum Mode {
 
 /// The length in bytes of the `{ .. }` that `text` starts with, or `None` if it never closes.
 pub fn antt_block_end(text: &[u8]) -> Option<usize> {
+    antt_block(text).ok()
+}
+
+/// Whether `text`, a `{ .. }` that never closes, ends in AnTT's code rather than in a comment, a
+/// string or a `«name»`. False if it closes.
+pub fn antt_open_in_code(text: &[u8]) -> bool {
+    matches!(antt_block(text), Err(Mode::Gap | Mode::Word))
+}
+
+fn antt_block(text: &[u8]) -> Result<usize, Mode> {
     let at = |i: usize| *text.get(i).unwrap_or(&0);
     let mut mode = Mode::Gap;
     let mut depth = 1usize;
@@ -433,7 +443,7 @@ pub fn antt_block_end(text: &[u8]) -> Option<usize> {
             depth += 1;
         } else if byte == b'}' {
             if depth == 1 {
-                return Some(index + 1);
+                return Ok(index + 1);
             }
             depth -= 1;
         }
@@ -441,7 +451,7 @@ pub fn antt_block_end(text: &[u8]) -> Option<usize> {
         mode = next;
         index += 1 + ignored;
     }
-    None
+    Err(mode)
 }
 
 fn step(mode: Mode, first: u8, second: u8, third: u8, literal: usize) -> (Mode, usize) {
