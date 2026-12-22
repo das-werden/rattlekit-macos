@@ -27,7 +27,8 @@ file-types = ["antt"]
 comment-token = "--"
 block-comment-tokens = { start = "{-", end = "-}" }
 indent = { tab-width = 2, unit = "  " }
-language-servers = ["antt-lsp"]
+# rattle-ls gives .antt files \name input (\to for →), and proves the crate again on a save.
+language-servers = ["antt-lsp", "rattle-ls"]
 injection-regex = "^antt$"
 
 # The grammars live in rattlekit. Point `path` at your clone, then run

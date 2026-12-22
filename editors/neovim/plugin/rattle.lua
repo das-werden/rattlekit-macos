@@ -33,3 +33,11 @@ vim.api.nvim_create_user_command('RattleProve', function()
     client:exec_cmd({ title = 'prove', command = 'rattle-ls.prove', arguments = { vim.uri_from_bufnr(0) } }, { bufnr = 0 })
   end
 end, {})
+
+-- :RattleProveFunction checks only the function at the cursor. Save first: a proof reads the disk.
+vim.api.nvim_create_user_command('RattleProveFunction', function()
+  local row, col = unpack(vim.api.nvim_win_get_cursor(0))
+  for _, client in ipairs(vim.lsp.get_clients({ bufnr = 0, name = 'rattle_ls' })) do
+    client:request('rattle/prove', { uri = vim.uri_from_bufnr(0), position = { line = row - 1, character = col } }, function() end, 0)
+  end
+end, {})
