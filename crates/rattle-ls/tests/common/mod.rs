@@ -5,12 +5,9 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{channel, Receiver};
-use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
-
-pub static SERIAL: Mutex<()> = Mutex::new(());
 
 pub fn rattle_src() -> Option<PathBuf> {
     let p = std::env::var_os("RATTLE_SRC")
@@ -85,7 +82,7 @@ pub fn copy_dir(from: &Path, to: &Path) {
 
 pub struct Lsp {
     pub child: Child,
-    pub stdin: ChildStdin,
+    pub stdin: Option<ChildStdin>,
     pub rx: Receiver<Value>,
     pub seen: Vec<Value>,
     pub next_id: i64,
@@ -136,13 +133,24 @@ impl Lsp {
                 }
             }
         });
-        Lsp { child, stdin, rx, seen: Vec::new(), next_id: 1 }
+        Lsp { child, stdin: Some(stdin), rx, seen: Vec::new(), next_id: 1 }
     }
 
     pub fn send(&mut self, v: Value) {
         let body = serde_json::to_string(&v).unwrap();
-        write!(self.stdin, "Content-Length: {}\r\n\r\n{}", body.len(), body).unwrap();
-        self.stdin.flush().unwrap();
+        let stdin = self.stdin.as_mut().expect("hung up already");
+        write!(stdin, "Content-Length: {}\r\n\r\n{}", body.len(), body).unwrap();
+        stdin.flush().unwrap();
+    }
+
+    /// Goes away as a client does that crashes, and waits for the server to end.
+    pub fn hang_up(&mut self) {
+        self.stdin = None;
+        let start = Instant::now();
+        while self.child.try_wait().unwrap().is_none() {
+            assert!(start.elapsed() < Duration::from_secs(10), "the server doesn't end");
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
 
     pub fn notify(&mut self, method: &str, params: Value) {
@@ -179,10 +187,10 @@ impl Lsp {
         }
     }
 
-    /// The next status that ends a proof run: `proved`, `partly`, `failed` or `error`.
+    /// The next status that ends a proof run: `proved`, `partly`, `built`, `failed`, `error` or `unavailable`.
     pub fn proof_done(&mut self) -> Value {
         self.wait(Duration::from_secs(600), |v| {
-            v["method"] == "rattle/status" && matches!(v["params"]["state"].as_str(), Some("proved" | "partly" | "failed" | "error"))
+            v["method"] == "rattle/status" && matches!(v["params"]["state"].as_str(), Some("proved" | "partly" | "built" | "failed" | "error" | "unavailable"))
         })
     }
 
@@ -282,5 +290,79 @@ pub struct RemoveOnDrop(pub PathBuf);
 impl Drop for RemoveOnDrop {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A package written file by file, in the Rattle checkout. `@NAME@` in a text is the package's name.
+pub fn package(rattle: &Path, tag: &str, files: &[(&str, &str)]) -> Package {
+    let name = format!("rattlekit_{tag}_{}", std::process::id());
+    let dir = rattle.join("tests/programs").join(&name);
+    let _ = std::fs::remove_dir_all(&dir);
+    for (rel, text) in files {
+        let p = dir.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text.replace("@NAME@", &name)).unwrap();
+    }
+    Package { dir, name }
+}
+
+/// Answers as Bazel does for one crate, `//:NAME`, with no Bazel and no Rattle: its queries, and a
+/// check that prints `check` after `sleep` seconds. It writes a line to `calls` for each check.
+#[cfg(unix)]
+pub fn stand_in_bazel(module: &Path, name: &str, check: &str, passes: bool, sleep: f32) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let rule = |class: &str, name: &str| {
+        let attribute = json!([{"name": "root", "stringValue": "//:src/main.rt"}, {"name": "proves_on_build", "booleanValue": true}]);
+        json!({"type": "RULE", "rule": {"name": format!("//:{name}"), "ruleClass": class, "attribute": attribute}}).to_string()
+    };
+    std::fs::write(module.join("answer.targets"), format!("{}\n{}\n", rule("_binary", name), rule("_dev", &format!("{name}.dev")))).unwrap();
+    std::fs::write(module.join("answer.check"), check).unwrap();
+    let script = module.join("stand-in-bazel");
+    let text = format!(
+        "#!/bin/sh\ncd '{dir}'\ncase \"$1 $*\" in\n  query*jsonproto*) cat answer.targets ;;\n  query*) echo '@@//:BUILD.bazel'; echo '@@//:src/main.rt' ;;\n  info*) echo /nowhere ;;\n  *) echo \"$*\" >> calls\n     sh -c 'sleep {sleep}; echo ended >> ended'\n     cat answer.check\n     exit {code} ;;\nesac\n",
+        dir = module.display(),
+        code = if passes { 0 } else { 1 },
+    );
+    std::fs::write(&script, text).unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    script
+}
+
+pub fn lines_of(path: &Path) -> usize {
+    std::fs::read_to_string(path).unwrap_or_default().lines().count()
+}
+
+impl Lsp {
+    pub fn init_with(&mut self, root: &Path, options: Value) {
+        self.request("initialize", json!({"processId": null, "rootUri": format!("file://{}", root.display()), "capabilities": {}, "initializationOptions": options}));
+        self.notify("initialized", json!({}));
+    }
+
+    /// Each function's lens: the compiler's name for it, and what the lens says.
+    pub fn lenses(&mut self, uri: &str) -> Vec<(String, String)> {
+        let r = self.request("textDocument/codeLens", json!({"textDocument": {"uri": uri}}));
+        let text = |v: &Value| v.as_str().unwrap().to_string();
+        r.as_array().map(|a| a.iter().map(|l| (text(&l["command"]["arguments"][1]), text(&l["command"]["title"]))).collect()).unwrap_or_default()
+    }
+
+    /// The functions of the last `rattle/goals` so far: name, status and open goals.
+    pub fn panel(&mut self) -> Vec<String> {
+        self.wait_quiet();
+        let last = self.seen.iter().rev().find(|v| v["method"] == "rattle/goals").map(|v| v["params"]["functions"].clone()).unwrap_or_default();
+        let list = last.as_array().cloned().unwrap_or_default();
+        list.iter().map(|f| format!("{} {} {}", f["compilerName"].as_str().unwrap(), f["status"].as_str().unwrap(), f["goals"].as_array().unwrap().len())).collect()
+    }
+
+    /// The state that the status bar was last told.
+    pub fn state(&mut self) -> String {
+        self.wait_quiet();
+        self.seen.iter().rev().find(|v| v["method"] == "rattle/status").map(|v| v["params"]["state"].as_str().unwrap().to_string()).unwrap_or_default()
+    }
+
+    /// Proves a file's crates, and gives the status that ends it.
+    pub fn prove(&mut self, uri: &str) -> Value {
+        self.drain();
+        self.request("rattle/prove", json!({"uri": uri}));
+        self.proof_done()["params"].clone()
     }
 }

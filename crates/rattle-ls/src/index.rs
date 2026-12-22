@@ -1,6 +1,5 @@
 //! Outlines of files, cached by modification time, and lookups of items by name.
 
-use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -8,21 +7,17 @@ use std::time::SystemTime;
 use rattlekit_core::outline::{self, Item, ItemKind, Outline};
 use rattlekit_core::stdlib::{self, Modules};
 
-use crate::basis::Shape;
-
 pub struct Parsed {
     pub text: String,
     pub outline: Outline,
-    shape: OnceCell<Shape>,
 }
 
 impl Parsed {
     fn new(text: String) -> Parsed {
-        Parsed { outline: outline::parse(&text), text, shape: OnceCell::new() }
-    }
-
-    pub fn shape(&self) -> &Shape {
-        self.shape.get_or_init(|| Shape::of(&self.text, &self.outline))
+        // The parser takes any text, and a test feeds it half-typed ones. If it has a fault all the
+        // same, that costs this file its outline until the next edit, and not the whole server.
+        let outline = std::panic::catch_unwind(|| outline::parse(&text)).unwrap_or_default();
+        Parsed { outline, text }
     }
 }
 

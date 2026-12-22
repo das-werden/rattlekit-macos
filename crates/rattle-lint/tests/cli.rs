@@ -154,3 +154,109 @@ fn goals_from_a_live_proof_check() {
         "{out}"
     );
 }
+
+/// A module with a stand-in for Bazel, which names two crates and answers each check with a file.
+#[cfg(unix)]
+struct StandIn {
+    dir: PathBuf,
+}
+
+#[cfg(unix)]
+impl StandIn {
+    fn new(tag: &str) -> StandIn {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("rattle-lint-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        let dir = dir.canonicalize().unwrap();
+        let rule = |class: &str, name: &str, root: &str| {
+            let attribute = serde_json::json!([{"name": "root", "stringValue": format!("//:src/{root}")}, {"name": "proves_on_build", "booleanValue": true}]);
+            serde_json::json!({"type": "RULE", "rule": {"name": format!("//:{name}"), "ruleClass": class, "attribute": attribute}}).to_string()
+        };
+        let rules = [rule("_library", "one", "lib.rt"), rule("_dev", "one.dev", "lib.rt"), rule("_binary", "two", "main.rt"), rule("_dev", "two.dev", "main.rt")];
+        std::fs::write(dir.join("targets"), rules.join("\n")).unwrap();
+        std::fs::write(dir.join("MODULE.bazel"), "").unwrap();
+        std::fs::write(dir.join("BUILD.bazel"), "rattle_library(name = \"one\")\nrattle_binary(name = \"two\")\n").unwrap();
+        std::fs::write(dir.join("src/lib.rt"), "pub fn a(n: u32) -> u32 { n + 1 }\n").unwrap();
+        std::fs::write(dir.join("src/main.rt"), "fn main() {}\n").unwrap();
+        let script = "#!/bin/sh\n[ \"$1\" = query ] && exec cat targets\ncase \"$*\" in *//:one*) f=one ;; *) f=two ;; esac\ncat $f.out\nexit $(cat $f.code)\n";
+        std::fs::write(dir.join("bazel"), script).unwrap();
+        std::fs::set_permissions(dir.join("bazel"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        StandIn { dir }
+    }
+
+    fn answer(&self, name: &str, output: &str, code: i32) {
+        std::fs::write(self.dir.join(format!("{name}.out")), output).unwrap();
+        std::fs::write(self.dir.join(format!("{name}.code")), code.to_string()).unwrap();
+    }
+
+    fn passes(&self, name: &str) {
+        self.answer(name, &format!("{name} passes its trial. Only a build checks the rest, and gives a verdict.\n"), 0);
+    }
+
+    fn lint(&self, more: &[&str]) -> (i32, String, String) {
+        let bazel = self.dir.join("bazel");
+        let mut args = vec!["--proofs", "dev", "--bazel", bazel.to_str().unwrap()];
+        args.extend(more);
+        args.push(self.dir.to_str().unwrap());
+        lint(&args)
+    }
+}
+
+#[cfg(unix)]
+impl Drop for StandIn {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// Up to 0.1.3 this printed "0 error(s)" and exited with 0, which CI reads as a pass.
+#[cfg(unix)]
+#[test]
+fn a_check_with_no_answer_is_no_pass() {
+    let s = StandIn::new("noanswer");
+    s.passes("one");
+    s.passes("two");
+    let (code, _, err) = s.lint(&[]);
+    assert_eq!(code, 0, "{err}");
+    assert!(err.contains("//:one passes its trial") && err.contains("//:two passes its trial"), "both crates of the package are checked: {err}");
+    // Bazel fails for a reason of its own; also when nothing else would make this fail.
+    s.answer("two", "FATAL: the server is gone\n", 37);
+    for more in [vec![], vec!["--fail-on", "never"], vec!["--format", "json"]] {
+        let (code, _, err) = s.lint(&more);
+        assert_eq!(code, 2, "{more:?}: {err}");
+        assert!(err.contains("two.dev") && err.contains("neither passed nor said what is wrong") && err.contains("the server is gone"), "{err}");
+    }
+    // It ends well, and says nothing of the crate: a flag that skips the check, or another crate's word.
+    for silent in ["", "one passes its trial. Only a build checks the rest, and gives a verdict.\n", "two has no tests to prove.\n"] {
+        s.answer("two", silent, 0);
+        assert_eq!(s.lint(&[]).0, 2, "{silent}");
+    }
+    // Goals are an answer: 1, as before. With another check that has none, 2, and the goals are still told.
+    let goal = "error: `a` has goals that its tactic doesn't prove\n --> src/lib.rt:1:1\n  |\n1 | x\n  | ^\n    goal overflow_add-result, line 1 : (args.n + 1) < (2 ^ 32)\n\nfound 1 error\n";
+    s.passes("two");
+    s.answer("one", goal, 1);
+    assert_eq!(s.lint(&[]).0, 1);
+    s.answer("two", "", 1);
+    let (code, out, _) = s.lint(&[]);
+    assert_eq!(code, 2);
+    assert!(out.contains("unproved-goal"), "{out}");
+}
+
+#[cfg(unix)]
+#[test]
+fn nothing_to_check_is_no_pass() {
+    let s = StandIn::new("nothing");
+    std::fs::write(s.dir.join("targets"), "ERROR: no such package\n").unwrap();
+    assert_eq!(s.lint(&[]).0, 2);
+    std::fs::remove_file(s.dir.join("BUILD.bazel")).unwrap();
+    let (code, _, err) = s.lint(&[]);
+    assert!(code == 2 && err.contains("no crate"), "{err}");
+    // A saved log of a run that failed with no word from the compiler.
+    let log = s.dir.join("proof.log");
+    std::fs::write(&log, "ERROR: Skipping '//...': error loading package\nERROR: Build did NOT complete successfully\n").unwrap();
+    let path = s.dir.to_str().unwrap();
+    assert_eq!(lint(&["--from-log", log.to_str().unwrap(), path]).0, 2);
+    std::fs::write(&log, "INFO: Build completed successfully, 3 total actions\n").unwrap();
+    assert_eq!(lint(&["--from-log", log.to_str().unwrap(), path]).0, 0);
+}

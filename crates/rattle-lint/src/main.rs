@@ -13,7 +13,9 @@ use rattlekit_core::compiler::{self, Severity};
 use rattlekit_core::diagnostics::{self, FileDiagnostic};
 use rattlekit_core::lint::{self, CrateFacts, RULES};
 use rattlekit_core::outline;
-use rattlekit_core::project::{self, Crate, ProofMode};
+use rattlekit_core::bazel::{self, Events};
+use rattlekit_core::project::{self, Crate, Package};
+use rattlekit_core::scratch::Scratch;
 use serde_json::json;
 
 const USAGE: &str = "usage: rattle-lint [OPTIONS] [PATH]...
@@ -33,7 +35,8 @@ options:
   --rule ID[,ID]              run only these rules
   --disable ID[,ID]           skip these rules
   --fail-on error|warning|note|never
-                              exit with 1 if a finding is at least this severe (default: error)
+                              exit with 1 if a finding is at least this severe (default: error).
+                              A proof check with no answer exits with 2, also with `never`
   --color auto|always|never   color the human output (default: auto, which is off when NO_COLOR is
                               set or the output isn't a terminal)
   --no-help                   leave each rule's help out of the human output
@@ -209,7 +212,7 @@ fn main() -> ExitCode {
     }
 
     let mut findings: Vec<FileDiagnostic> = Vec::new();
-    let mut crates: BTreeMap<String, Crate> = BTreeMap::new();
+    let mut packages: BTreeMap<PathBuf, Package> = BTreeMap::new();
     let mut facts_cache: HashMap<PathBuf, CrateFacts> = HashMap::new();
     let mut crate_cache: HashMap<PathBuf, Option<Crate>> = HashMap::new();
     let mut lines_read = 0usize;
@@ -231,7 +234,9 @@ fn main() -> ExitCode {
                 let krate = crate_cache.entry(dir).or_insert_with(|| Crate::locate(&file)).clone();
                 let facts = match &krate {
                     Some(k) => {
-                        crates.entry(k.label() + &k.module_root.display().to_string()).or_insert_with(|| k.clone());
+                        if let Some(p) = Package::of(&file) {
+                            packages.entry(p.dir.clone()).or_insert(p);
+                        }
                         facts_cache
                             .entry(k.root_file.clone())
                             .or_insert_with(|| std::fs::read_to_string(&k.root_file).map(|t| CrateFacts::of_root(&outline::parse(&t))).unwrap_or_default())
@@ -248,7 +253,8 @@ fn main() -> ExitCode {
         }
     }
 
-    // Unproved goals: from a log, or by running the checks.
+    // Unproved goals: from a log, or by running the checks. A check with no answer is no pass.
+    let mut unanswered: Vec<String> = Vec::new();
     if let Some(log) = &opts.from_log {
         let Ok(text) = std::fs::read_to_string(log) else {
             eprintln!("rattle-lint: can't read {}", log.display());
@@ -259,33 +265,24 @@ fn main() -> ExitCode {
             .clone()
             .or_else(|| opts.paths.first().and_then(|p| project::module_root(&project::canonical(p))))
             .unwrap_or_else(|| PathBuf::from("."));
-        findings.extend(proof_findings(&compiler::parse(&text), &module_root));
+        let report = compiler::parse(&text);
+        // Bazel's own errors, and nothing from the compiler that would explain them.
+        if report.messages.is_empty() && (!report.other_errors.is_empty() || text.contains("Build did NOT complete successfully")) {
+            unanswered.push(format!("{} is of a run that failed, for a reason that rattle-lint doesn't know:\n{}", log.display(), last_lines(&text)));
+        }
+        findings.extend(proof_findings(&report, &module_root));
     } else if opts.proofs != "none" {
         if let Some(why) = project::no_proofs_here(std::env::consts::OS, std::env::consts::ARCH) {
             eprintln!("rattle-lint: --proofs {}: {why} The static rules need no `--proofs`.", opts.proofs);
             return ExitCode::from(2);
         }
-        let mode = if opts.proofs == "build" { ProofMode::Build } else { ProofMode::Dev };
-        for k in crates.values() {
-            let cmd = project::proof_command(k, &mode, &opts.bazel, &[]);
-            eprintln!("rattle-lint: {}", cmd.display());
-            let out = std::process::Command::new(&cmd.program).args(&cmd.args).current_dir(&cmd.cwd).output();
-            match out {
-                Ok(o) => {
-                    let mut text = String::from_utf8_lossy(&o.stdout).into_owned();
-                    text.push('\n');
-                    text.push_str(&String::from_utf8_lossy(&o.stderr));
-                    let report = compiler::parse(&text);
-                    if !o.status.success() && report.messages.is_empty() {
-                        eprintln!("rattle-lint: {} failed with no message it understands:\n{}", cmd.display(), text.lines().rev().take(10).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n"));
-                    }
-                    findings.extend(proof_findings(&report, &k.module_root));
-                }
-                Err(e) => {
-                    eprintln!("rattle-lint: can't run {}: {e}", cmd.program);
-                    return ExitCode::from(2);
-                }
-            }
+        if packages.is_empty() {
+            unanswered.push("there is no crate under these paths whose proofs could be checked".into());
+        }
+        for package in packages.values() {
+            let (found, trouble) = prove(package, opts.proofs == "build", &opts.bazel);
+            findings.extend(found);
+            unanswered.extend(trouble);
         }
     }
 
@@ -315,6 +312,15 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     }
 
+    // Whatever `--fail-on` says: a report that lacks an answer must not read as a pass.
+    if !unanswered.is_empty() {
+        for what in &unanswered {
+            eprintln!("rattle-lint: {what}");
+        }
+        eprintln!("rattle-lint: {} without an answer, so this says nothing of its proofs", if unanswered.len() == 1 { "a check ended".into() } else { format!("{} checks ended", unanswered.len()) });
+        return ExitCode::from(2);
+    }
+
     let threshold = match opts.fail_on.as_str() {
         "warning" => 2,
         "note" => 1,
@@ -326,6 +332,65 @@ fn main() -> ExitCode {
     } else {
         ExitCode::SUCCESS
     }
+}
+
+fn last_lines(text: &str) -> String {
+    let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    lines[lines.len().saturating_sub(10)..].join("\n")
+}
+
+/// Checks every crate of a package that its rules say is proved, as Bazel has them. Gives what the
+/// compiler found, and for each check that neither passed nor found anything, what happened.
+fn prove(package: &Package, build: bool, bazel: &str) -> (Vec<FileDiagnostic>, Vec<String>) {
+    let run = |cmd: &project::Command| {
+        std::process::Command::new(&cmd.program).args(&cmd.args).current_dir(&cmd.cwd).output().map_err(|e| format!("can't run {}: {e}", cmd.program))
+    };
+    let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+    let asked = run(&bazel::targets_command(package, bazel, &[])).and_then(|o| {
+        if o.status.success() {
+            bazel::parse_targets(package, &text(&o.stdout))
+        } else {
+            Err(format!("Bazel can't read //{}:\n{}", package.label, last_lines(&text(&o.stderr))))
+        }
+    });
+    let targets = match asked {
+        Ok(t) => t,
+        Err(why) => return (Vec::new(), vec![why]),
+    };
+    let folder = match Scratch::new("rattle-lint") {
+        Ok(f) => f,
+        Err(e) => return (Vec::new(), vec![format!("can't make a temporary folder: {e}")]),
+    };
+    let events = folder.path().join("events.json");
+    let (mut findings, mut unanswered) = (Vec::new(), Vec::new());
+    for target in &targets {
+        if !target.proved {
+            eprintln!("rattle-lint: {} has `proved = False`, so there is nothing to check", target.label);
+            continue;
+        }
+        let build = build && target.proves_on_build;
+        let cmd = bazel::check_command(package, target, build, &[], bazel, &[], &events);
+        eprintln!("rattle-lint: {}", cmd.display());
+        let done = run(&cmd);
+        let built = Events::parse(&std::fs::read_to_string(&events).unwrap_or_default());
+        let _ = std::fs::remove_file(&events);
+        match done {
+            Ok(o) => {
+                let (out, err) = (text(&o.stdout), text(&o.stderr));
+                let report = compiler::parse(&format!("{out}\n{err}"));
+                let passed = o.status.success() && if build { built.has_verdict(target) } else { bazel::passed_trial(&out, target, &[]) };
+                let found = proof_findings(&report, &package.module_root);
+                if passed {
+                    eprintln!("rattle-lint: {} {}", target.label, if build { "is proved" } else { "passes its trial" });
+                } else if !found.iter().any(|f| f.severity == Severity::Error) {
+                    unanswered.push(format!("{} neither passed nor said what is wrong ({}):\n{}", cmd.display(), o.status, last_lines(&format!("{out}\n{err}"))));
+                }
+                findings.extend(found);
+            }
+            Err(why) => unanswered.push(why),
+        }
+    }
+    (findings, unanswered)
 }
 
 fn proof_findings(report: &compiler::Report, module_root: &Path) -> Vec<FileDiagnostic> {

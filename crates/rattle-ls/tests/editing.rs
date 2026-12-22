@@ -357,22 +357,172 @@ fn a_new_proof_while_the_client_owes_an_answer() {
 #[cfg(unix)]
 #[test]
 fn a_new_proof_stops_all_of_the_old_one() {
-    use std::os::unix::fs::PermissionsExt;
     let shop = Shop::new("orphan");
-    let mark = shop.dir.join("ended");
-    let bazel = shop.dir.join("fake-bazel");
-    std::fs::write(&bazel, format!("#!/bin/sh\nsh -c 'sleep 1; echo ended >> {}'\necho 'shop passes its trial.'\n", mark.display())).unwrap();
-    std::fs::set_permissions(&bazel, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let bazel = stand_in_bazel(&shop.dir, "shop", "shop passes its trial. Only a build checks the rest, and gives a verdict.\n", true, 1.0);
     let u = uri(&shop.main());
     let mut lsp = Lsp::start_with(&[("RATTLE_LS_PLATFORM", "linux-x86_64")]);
-    lsp.request("initialize", json!({"processId": null, "rootUri": null, "capabilities": {}, "initializationOptions": {"bazel": bazel}}));
-    lsp.notify("initialized", json!({}));
+    lsp.init_with(&shop.dir, json!({"bazel": bazel}));
     lsp.open(&u, SHOP);
     for _ in 0..3 {
         lsp.save(&u);
-        std::thread::sleep(Duration::from_millis(300));
+        std::thread::sleep(Duration::from_millis(400));
     }
-    assert_eq!(lsp.proof_done()["params"]["state"], "proved");
+    // It passes, but this Bazel can't show the options that it was checked with.
+    assert_eq!(lsp.proof_done()["params"]["state"], "partly");
     std::thread::sleep(Duration::from_millis(1200));
-    assert_eq!(std::fs::read_to_string(&mark).unwrap().lines().count(), 1, "only the last run may end");
+    assert_eq!(lines_of(&shop.dir.join("ended")), 1, "only the last run may end");
+    assert!(lsp.lenses(&u).iter().all(|l| l.1 == "▶ prove"));
+}
+
+/// Two worktrees of one project have the same labels. Each has its own goals.
+#[cfg(unix)]
+#[test]
+fn two_folders_with_the_same_label() {
+    let goal = |function: &str, line: u32| format!("error: `{function}` has goals that its tactic doesn't prove\n --> src/main.rt:{line}:1\n  |\n{line} | x\n  | ^\n    goal overflow_add-result, line {} : (args.a + 1) < (2 ^ 32)\n\nfound 1 error\n", line + 1);
+    let (one, two) = (Shop::new("tree-one"), Shop::new("tree-two"));
+    let at = |f: &str| SHOP.lines().position(|l| l.contains(f)).unwrap() as u32 + 1;
+    let bazel = |shop: &Shop, function: &str, line: u32| stand_in_bazel(&shop.dir, "shop", &goal(function, line), false, 0.0);
+    bazel(&one, "find_price", at("pub fn find_price"));
+    bazel(&two, "impl-Shop-add", at("pub fn add"));
+    // One setting for both folders: a command that is found from each module's folder.
+    let mut lsp = Lsp::start_with(&[("RATTLE_LS_PLATFORM", "linux-x86_64")]);
+    lsp.init_with(&one.dir, json!({"bazel": "./stand-in-bazel", "lint": false}));
+    let (a, b) = (uri(&one.main()), uri(&two.main()));
+    lsp.open(&a, SHOP);
+    lsp.open(&b, SHOP);
+    let open = |lsp: &mut Lsp, u: &str| lsp.lenses(u).into_iter().filter(|l| l.1.contains('✗')).map(|l| l.0).collect::<Vec<_>>();
+    assert_eq!(lsp.prove(&a)["goals"], 1);
+    let first = lsp.latest_diagnostics(&a);
+    assert_eq!(first.len(), 1);
+    assert_eq!(lsp.prove(&b)["goals"], 1);
+    lsp.wait_quiet();
+    let about_a: Vec<_> = lsp.seen.iter().filter(|v| v["method"] == "textDocument/publishDiagnostics" && v["params"]["uri"] == a.as_str()).collect();
+    assert!(about_a.iter().all(|v| v["params"]["diagnostics"].as_array().unwrap().len() == 1), "the first folder's goal is still a problem: {about_a:#?}");
+    assert_eq!((open(&mut lsp, &a), open(&mut lsp, &b)), (vec!["find_price".to_string()], vec!["impl-Shop-add".to_string()]));
+    let roots: Vec<_> = lsp.seen.iter().filter(|v| v["method"] == "rattle/goals").map(|v| v["params"]["root"].clone()).collect();
+    assert!(roots.iter().all(|r| r == two.dir.to_str().unwrap()), "{roots:?}");
+}
+
+/// A crate that rattle-ls can check as it is typed: with a stand-in for the compiler, and with the
+/// file that says that the library is built.
+#[cfg(unix)]
+fn typed_with(shop: &Shop, compiler: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::create_dir_all(shop.dir.join("bazel-bin/library/std")).unwrap();
+    std::fs::write(shop.dir.join("bazel-bin/library/std/std.rti"), "").unwrap();
+    let path = shop.dir.join("stand-in-rattle");
+    std::fs::write(&path, format!("#!/bin/sh\n{compiler}\n")).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+/// The folders in the temporary folder that belong to this server.
+fn left_by(lsp: &Lsp) -> Vec<PathBuf> {
+    let mark = format!("rattle-ls-{}", lsp.child.id());
+    let all = std::fs::read_dir(std::env::temp_dir()).unwrap().flatten().map(|e| e.path());
+    all.filter(|p| p.file_name().unwrap().to_string_lossy().strip_prefix(&mark).is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))).collect()
+}
+
+/// A compiler that takes long doesn't get a second one beside it at each pause in the typing, and
+/// the copies of the source go away: after each check, and when the server ends in the middle of one.
+#[cfg(unix)]
+#[test]
+fn one_compiler_at_a_time_and_no_copies_left() {
+    let shop = Shop::new("pileup");
+    let running = shop.dir.join("running");
+    std::fs::create_dir(&running).unwrap();
+    let count = shop.dir.join("count");
+    let compiler = typed_with(&shop, &format!("cd '{}'\ntouch $$\nn=0; for p in *; do kill -0 $p 2>/dev/null && n=$((n + 1)); done\necho $n >> '{}'\nexec sleep 20", running.display(), count.display()));
+    let u = uri(&shop.main());
+    let mut lsp = Lsp::start_with(&[("RATTLE_LS_PLATFORM", "linux-x86_64")]);
+    lsp.init_with(&shop.dir, json!({"compiler": compiler, "proofOnSave": false}));
+    lsp.open(&u, SHOP);
+    for i in 0..5 {
+        std::thread::sleep(Duration::from_millis(500));
+        lsp.change(&u, i + 2, &format!("{SHOP}// {i}\n"));
+    }
+    std::thread::sleep(Duration::from_millis(600));
+    let most = std::fs::read_to_string(&count).unwrap().lines().map(|l| l.parse::<u32>().unwrap()).max();
+    assert!(lines_of(&count) >= 5, "each pause starts a check");
+    assert_eq!(most, Some(1), "never two at once");
+    assert_eq!(left_by(&lsp).len(), 1, "only the running check has a copy");
+    let copy = left_by(&lsp)[0].clone();
+    assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&copy).unwrap().permissions()) & 0o077, 0, "nobody else can read it");
+    lsp.hang_up();
+    assert_eq!(left_by(&lsp), Vec::<PathBuf>::new());
+}
+
+/// The name of a rule is text from the workspace. It made up the name of a folder that was removed.
+#[cfg(unix)]
+#[test]
+fn a_rule_name_cannot_lead_out_of_the_temporary_folder() {
+    let shop = Shop::new("traversal");
+    let mark = shop.dir.join("ran");
+    let compiler = typed_with(&shop, &format!("echo x >> '{}'", mark.display()));
+    // rattle-ls numbered its folders from 1.
+    let precious = shop.dir.join("precious-1");
+    std::fs::create_dir(&precious).unwrap();
+    std::fs::write(precious.join("thesis.txt"), "x").unwrap();
+    let name = format!("../{}/precious", shop.dir.file_name().unwrap().to_str().unwrap());
+    std::fs::write(shop.dir.join("BUILD.bazel"), BUILD.replace("\"shop\"", &format!("\"{name}\""))).unwrap();
+    let u = uri(&shop.main());
+    let mut lsp = Lsp::start_with(&[("RATTLE_LS_PLATFORM", "linux-x86_64")]);
+    lsp.init_with(&shop.dir, json!({"compiler": compiler, "proofOnSave": false}));
+    lsp.open(&u, SHOP);
+    lsp.wait_quiet();
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(precious.join("thesis.txt").exists());
+    // With a plain name the same crate is checked, so the check above did run its course.
+    std::fs::write(shop.dir.join("BUILD.bazel"), BUILD).unwrap();
+    lsp.change(&u, 2, &format!("{SHOP}//\n"));
+    std::thread::sleep(Duration::from_millis(900));
+    assert_eq!(lines_of(&mark), 1);
+}
+
+/// One setting with a wrong value keeps its default, and the user hears of it once; the others hold.
+#[cfg(unix)]
+#[test]
+fn a_wrong_setting_leaves_the_others_alone() {
+    let shop = Shop::new("wrongsetting");
+    let bazel = stand_in_bazel(&shop.dir, "shop", "", true, 0.0);
+    let u = uri(&shop.main());
+    let wrong = json!({"bazel": bazel, "timeoutSecs": -1, "proofOnSave": false, "checkOnChange": false, "lint": false});
+    let mut lsp = Lsp::start_with(&[("RATTLE_LS_PLATFORM", "linux-x86_64")]);
+    lsp.init_with(&shop.dir, wrong.clone());
+    lsp.open(&u, SHOP);
+    lsp.save(&u);
+    let messages = shown(&mut lsp);
+    assert_eq!(messages, ["The setting `rattle.timeoutSecs` can't be -1, so its default is used: 900."]);
+    assert_eq!(lines_of(&shop.dir.join("calls")), 0, "proofOnSave is false");
+    // VS Code sends all of them again at the start: that is no news.
+    lsp.notify("workspace/didChangeConfiguration", json!({"settings": {"rattle": wrong}}));
+    lsp.save(&u);
+    assert_eq!(shown(&mut lsp).len(), 1);
+    assert_eq!(lines_of(&shop.dir.join("calls")), 0);
+    lsp.prove(&u);
+    assert_eq!(lines_of(&shop.dir.join("calls")), 1, "and it runs when it is asked to");
+}
+
+/// In VS Code: the cursor after `Account` in `impl Account {`, Backspace seven times, and a new name.
+#[test]
+fn typing_over_the_name_of_a_type() {
+    let shop = Shop::new("retype");
+    let u = uri(&shop.main());
+    let mut lsp = Lsp::start();
+    lsp.init(&shop.dir);
+    let with = |name: &str| SHOP.replace("impl Shop {", &format!("impl {name} {{"));
+    lsp.open(&u, SHOP);
+    let steps = ["Sho", "Sh", "S", "", "W", "Wa", "Wallet"];
+    for (i, name) in steps.iter().enumerate() {
+        lsp.change(&u, i as i64 + 2, &with(name));
+        let symbols = lsp.request("textDocument/documentSymbol", json!({"textDocument": {"uri": u}}));
+        assert!(symbols.as_array().is_some_and(|s| s.iter().any(|s| s["name"] == "find_price")), "after `impl {name}`: {symbols}");
+    }
+    for text in ["fn f() requires {«", "impl  {", "struct A { ghost x: {é"] {
+        lsp.change(&u, 99, text);
+        lsp.request("textDocument/documentSymbol", json!({"textDocument": {"uri": u}}));
+        lsp.request("textDocument/completion", json!({"textDocument": {"uri": u}, "position": {"line": 0, "character": text.encode_utf16().count()}}));
+    }
+    lsp.change(&u, 100, SHOP);
+    assert!(!lsp.request("textDocument/documentSymbol", json!({"textDocument": {"uri": u}})).is_null());
 }

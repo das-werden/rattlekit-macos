@@ -1,80 +1,29 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
 
-use rattlekit_core::compiler::{self, Severity};
+use rattlekit_core::compiler::Severity;
 use rattlekit_core::diagnostics::{self, FileDiagnostic, Lines};
-use rattlekit_core::lint;
 use rattlekit_core::names::{self, impl_target};
 use rattlekit_core::outline::{Item, ItemKind};
-use rattlekit_core::project::{self, Crate, FastCheck, ProofMode};
-use rattlekit_core::{signature, stdlib};
-use serde::{Deserialize, Deserializer, Serialize};
+use rattlekit_core::project::{self, Crate, Package};
+use rattlekit_core::{lint, signature, stdlib};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tower_lsp::jsonrpc::Result;
 use tower_lsp::lsp_types::notification::Notification;
 use tower_lsp::lsp_types::*;
 use tower_lsp::{Client, LanguageServer};
 
-use crate::basis::{self, Basis};
+use crate::check::{Ask, CrateState, Key, PackageState};
 use crate::complete;
+use crate::config::Config;
 use crate::cursor::{Cursor, Place};
 use crate::index::Index;
-use crate::proofs::{GoalsNotification, GoalsParams, Results, Run, Source};
+use crate::process::run;
+use crate::proofs::Now;
+use crate::scratch;
 use crate::text::{char_to_utf16, word_at, LineIndex};
-
-/// VS Code sends a path that isn't set as `""`, and sends every setting again right after the start.
-fn path_or_none<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<Option<String>, D::Error> {
-    Ok(Option::<String>::deserialize(d)?.filter(|s| !s.trim().is_empty()))
-}
-
-#[derive(Clone, Debug, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct Config {
-    /// The Bazel (or Bazelisk) command.
-    pub bazel: String,
-    /// `dev` for `bazel run //pkg:name.dev`, `build` for `bazel build //pkg:name`.
-    pub proof_mode: String,
-    pub proof_on_save: bool,
-    /// Run `rattle build --unproved` on a copy as you type.
-    pub check_on_change: bool,
-    /// The `rattle` compiler, for the check as you type. Found under the Rattle module by default.
-    #[serde(deserialize_with = "path_or_none")]
-    pub compiler: Option<String>,
-    /// Extra arguments for Bazel, like `--config=ci`.
-    pub bazel_args: Vec<String>,
-    /// Run checks under `nice -n N` when above 0.
-    pub niceness: i32,
-    pub timeout_secs: u64,
-    pub code_lens: bool,
-    /// Run rattle-lint's static rules on open files.
-    pub lint: bool,
-    /// Rattle's formatter, `rattle_format`. Found, or built, in the Rattle checkout by default.
-    #[serde(deserialize_with = "path_or_none")]
-    pub formatter: Option<String>,
-}
-
-impl Default for Config {
-    fn default() -> Self {
-        Config {
-            bazel: "bazel".into(),
-            proof_mode: "dev".into(),
-            proof_on_save: true,
-            check_on_change: true,
-            compiler: None,
-            bazel_args: Vec::new(),
-            niceness: 0,
-            timeout_secs: 900,
-            code_lens: true,
-            lint: true,
-            formatter: None,
-        }
-    }
-}
-
-/// The lens of a function that was proved before an edit that its proof may rest on.
-const CHANGED: &str = "▶ prove again (changed since its proof)";
 
 /// `rattle/status`: what the server is doing, for a status bar.
 pub enum StatusNotification {}
@@ -83,7 +32,8 @@ pub enum StatusNotification {}
 #[serde(rename_all = "camelCase")]
 pub struct StatusParams {
     /// `proving`, `checking`, `proved`, `failed`, `error`, `idle`; `partly` when what was asked for
-    /// is proved, but not all of the crate as it stands; `built` for a crate whose rule
+    /// is proved, but not all of the crate as it stands; `changed` when a file that the last proof
+    /// rests on has changed since; `built` for a crate whose rule
     /// has `proved = False`; `unavailable` where proofs can't run, with why in `message`.
     pub state: String,
     pub label: String,
@@ -99,41 +49,33 @@ impl Notification for StatusNotification {
 }
 
 #[derive(Default)]
-struct CrateState {
-    proof_running: bool,
-    proof_generation: u64,
-    proof_task: Option<tokio::task::JoinHandle<()>>,
-    /// What `rattle/goals` last said.
-    told: Option<GoalsParams>,
-    /// The prefix of the functions that the running check is limited to.
-    proof_only: Option<String>,
-    results: Results,
-    proof_diags: Vec<FileDiagnostic>,
-    check_generation: u64,
-    check_diags: Vec<FileDiagnostic>,
-    published: HashSet<PathBuf>,
-}
-
-#[derive(Default)]
-struct State {
-    docs: HashMap<PathBuf, String>,
+pub struct State {
+    pub docs: HashMap<PathBuf, String>,
     config: Config,
-    crates: HashMap<String, CrateState>,
-    index: Index,
+    pub crates: HashMap<Key, CrateState>,
+    /// By their folders.
+    pub packages: HashMap<PathBuf, PackageState>,
+    /// The crate that the status bar last told of.
+    pub shown: Option<Key>,
+    pub index: Index,
     client: complete::Client,
     /// The kinds of trouble that a message has told the user of: each is told once.
-    told: HashSet<&'static str>,
-    /// rattle-lint's findings per open file, with the label of its crate.
-    lint: HashMap<PathBuf, (String, Vec<FileDiagnostic>)>,
+    pub told: HashSet<&'static str>,
+    /// The wrong settings that the user was told of, each once.
+    wrong: HashSet<String>,
+    /// Whether the client can be asked to watch files.
+    watches: bool,
+    /// rattle-lint's findings per open file.
+    lint: HashMap<PathBuf, Vec<FileDiagnostic>>,
 }
 
 #[derive(Clone)]
 pub struct Backend {
-    client: Client,
-    state: Arc<Mutex<State>>,
+    pub client: Client,
+    pub state: Arc<Mutex<State>>,
 }
 
-struct Buffers<'a>(&'a HashMap<PathBuf, String>);
+pub struct Buffers<'a>(pub &'a HashMap<PathBuf, String>);
 
 impl Lines for Buffers<'_> {
     fn line(&self, path: &Path, line: u32) -> Option<String> {
@@ -148,37 +90,20 @@ fn path_of(uri: &Url) -> Option<PathBuf> {
     Some(project::canonical(&uri.to_file_path().ok()?))
 }
 
-/// Removes a copy that a check worked on, and the folder that held it once it is empty.
-fn remove_copy(dir: &Path) {
-    let _ = std::fs::remove_dir_all(dir);
-    if let Some(holder) = dir.parent() {
-        let _ = std::fs::remove_dir(holder);
-    }
-}
-
 /// Whether this is a Rattle source. rattle-ls also opens `.antt` files, but only for `\name` input
 /// and to prove again when one is saved: `antt lsp` serves the rest.
-fn is_source(path: &Path) -> bool {
+pub fn is_source(path: &Path) -> bool {
     path.extension().is_none_or(|e| e != "antt")
 }
 
 /// Why proofs can't run on this computer. `RATTLE_LS_PLATFORM`, like `macos-aarch64`, stands in for
 /// another one, for tests.
-fn no_proofs_here() -> Option<String> {
+pub fn no_proofs_here() -> Option<String> {
     let platform = std::env::var("RATTLE_LS_PLATFORM").ok();
     match platform.as_deref().and_then(|p| p.split_once('-')) {
         Some((os, arch)) => project::no_proofs_here(os, arch),
         None => project::no_proofs_here(std::env::consts::OS, std::env::consts::ARCH),
     }
-}
-
-/// Whether a command can be started: a path that exists, or a name on `PATH`.
-fn can_run(program: &str, cwd: &Path) -> bool {
-    if program.contains('/') || program.contains('\\') {
-        return cwd.join(program).is_file();
-    }
-    let Some(paths) = std::env::var_os("PATH") else { return false };
-    std::env::split_paths(&paths).any(|d| d.join(program).is_file() || d.join(format!("{program}.exe")).is_file())
 }
 
 fn severity(s: Severity) -> DiagnosticSeverity {
@@ -189,7 +114,7 @@ fn severity(s: Severity) -> DiagnosticSeverity {
     }
 }
 
-fn lsp_range(lines: &dyn Lines, path: &Path, r: &diagnostics::Range) -> Range {
+pub fn lsp_range(lines: &dyn Lines, path: &Path, r: &diagnostics::Range) -> Range {
     let conv = |line: u32, col: u32| {
         let text = lines.line(path, line).unwrap_or_default();
         Position::new(line, char_to_utf16(&text, col))
@@ -347,12 +272,10 @@ impl Backend {
     /// that function.
     pub async fn prove_request(&self, params: Value) -> Result<Value> {
         let uri = params.get("uri").and_then(|u| u.as_str()).and_then(|u| Url::parse(u).ok());
-        let mut function = params.get("function").and_then(|f| f.as_str()).map(|f| f.to_string());
         let Some(path) = uri.as_ref().and_then(path_of) else { return Ok(Value::Bool(false)) };
-        if let Some(position) = params.get("position").and_then(|p| serde_json::from_value::<Position>(p.clone()).ok()) {
-            function = function.or_else(|| self.function_at(&path, position));
-        }
-        Ok(Value::Bool(self.prove(&path, function, true).await))
+        let function = params.get("function").and_then(|f| f.as_str()).map(|f| Ask::Function(f.to_string()));
+        let position = || params.get("position").and_then(|p| serde_json::from_value::<Position>(p.clone()).ok()).map(Ask::At);
+        Ok(Value::Bool(self.prove(&path, function.or_else(position).unwrap_or(Ask::All), true).await))
     }
 
     /// `rattle/sign` with `{ "uri": "..", "position": .. }`: the sign whose `\name` ends there, if
@@ -373,22 +296,11 @@ impl Backend {
         Ok(serde_json::json!({ "text": sign, "typed": &text[line + start..end], "range": idx.range(text, line + start, end) }))
     }
 
-    /// The compiler's name of the function around a position.
-    fn function_at(&self, path: &Path, position: Position) -> Option<String> {
-        let krate = Crate::locate(path)?;
-        let mut st = self.state.lock().unwrap();
-        let open = st.docs.get(path).cloned();
-        let parsed = st.index.load(path, open.as_deref())?;
-        let offset = LineIndex::new(&parsed.text).offset(&parsed.text, position);
-        let named = names::functions(&parsed.outline, &names::module_of(&krate.root_file, path));
-        names::function_at(&named, offset).map(|f| f.compiler.clone())
-    }
-
-    fn config(&self) -> Config {
+    pub fn config(&self) -> Config {
         self.state.lock().unwrap().config.clone()
     }
 
-    async fn status(&self, state: &str, label: &str, message: String, goals: usize, errors: usize, seconds: f64) {
+    pub async fn status(&self, state: &str, label: &str, message: String, goals: usize, errors: usize, seconds: f64) {
         self.client
             .send_notification::<StatusNotification>(StatusParams {
                 state: state.into(),
@@ -404,34 +316,25 @@ impl Backend {
     /// Asks the client to ask for the lenses again. In a task of its own, which nothing aborts:
     /// tower-lsp panics on the answer to a request whose sender is gone, and a new proof aborts the
     /// task of the one before.
-    fn refresh_lenses(&self) {
+    pub fn refresh_lenses(&self) {
         let client = self.client.clone();
         tokio::spawn(async move {
             let _ = client.code_lens_refresh().await;
         });
     }
 
-    async fn publish(&self, label: &str) {
+    /// Publishes all that is known of these files: a file can be in two crates, and each has its say.
+    pub async fn publish(&self, files: HashSet<PathBuf>) {
         let batches: Vec<(PathBuf, Vec<Diagnostic>)> = {
-            let mut st = self.state.lock().unwrap();
-            let State { docs, crates, lint, .. } = &mut *st;
-            let Some(cs) = crates.get_mut(label) else { return };
-            let lines = Buffers(docs);
-            let mut by_file: HashMap<PathBuf, Vec<Diagnostic>> = HashMap::new();
-            let mut seen = HashSet::new();
-            let linted = lint.values().filter(|(l, _)| l == label).flat_map(|(_, d)| d.iter());
-            for d in cs.check_diags.iter().chain(cs.proof_diags.iter()).chain(linted) {
-                let key = (d.path.clone(), d.range, d.message.clone());
-                if !seen.insert(key) {
-                    continue;
-                }
-                by_file.entry(d.path.clone()).or_default().push(to_lsp(d, &lines));
-            }
-            for p in cs.published.iter() {
-                by_file.entry(p.clone()).or_default();
-            }
-            cs.published = by_file.iter().filter(|(_, v)| !v.is_empty()).map(|(p, _)| p.clone()).collect();
-            by_file.into_iter().collect()
+            let st = self.state.lock().unwrap();
+            let lines = Buffers(&st.docs);
+            let of = |file: &PathBuf| {
+                let mut seen = HashSet::new();
+                let crates = st.crates.values().flat_map(|cs| cs.diagnostics()).filter(|d| d.path == *file);
+                let all = crates.chain(st.lint.get(file).into_iter().flatten()).filter(|d| seen.insert((d.range, d.message.clone())));
+                all.map(|d| to_lsp(d, &lines)).collect()
+            };
+            files.iter().map(|f| (f.clone(), of(f))).collect()
         };
         for (path, diags) in batches {
             if let Ok(uri) = Url::from_file_path(&path) {
@@ -440,246 +343,15 @@ impl Backend {
         }
     }
 
-    /// Starts a proof run if one can run here, and says why if not. `asked` is false on a save, which
-    /// says nothing of a file that is in no crate.
-    async fn prove(&self, path: &Path, only: Option<String>, asked: bool) -> bool {
-        let krate = Crate::locate(path);
-        let bazel = self.config().bazel;
-        let trouble = if krate.is_none() && !asked {
-            return false;
-        } else if let Some(why) = no_proofs_here() {
-            Some(("platform", format!("{why} Everything that needs no compiler works here: highlighting, hover, completions, go to definition and lint.")))
-        } else if let Some(krate) = &krate {
-            (!can_run(&bazel, &krate.module_root)).then(|| {
-                ("bazel", format!("Proofs run through Bazel, and `{bazel}` was not found. Install Bazelisk as `bazel`, or name it in the setting `rattle.bazel`; Rattle's README has the rest of the setup."))
-            })
-        } else {
-            Some(("package", "This file is in no Bazel package with a rattle_binary or rattle_library rule, so there is no crate to prove. Rattle's docs/GUIDE.md shows the BUILD.bazel file that it needs.".to_string()))
-        };
-        if let Some((kind, message)) = trouble {
-            let first = self.state.lock().unwrap().told.insert(kind);
-            let label = krate.map(|k| k.label()).unwrap_or_default();
-            self.status("unavailable", &label, message.clone(), 0, 0, 0.0).await;
-            if first {
-                self.client.show_message(MessageType::INFO, message).await;
-            }
-            return false;
-        }
-        self.start_proof(krate.unwrap(), only);
-        true
-    }
-
-    fn start_proof(&self, krate: Crate, only: Option<String>) {
-        // A crate with `proved = False` has no goals to check again, function by function.
-        let only = only.filter(|_| !krate.rule.unproved);
-        let label = krate.label();
-        let this = self.clone();
-        let mut st = self.state.lock().unwrap();
-        let cs = st.crates.entry(label).or_default();
-        cs.proof_generation += 1;
-        let generation = cs.proof_generation;
-        if let Some(task) = cs.proof_task.take() {
-            task.abort();
-        }
-        cs.proof_running = true;
-        cs.proof_only = only.clone();
-        cs.proof_task = Some(tokio::spawn(async move { this.run_proof(krate, only, generation).await }));
-    }
-
-    async fn run_proof(&self, krate: Crate, mut only: Option<String>, generation: u64) {
-        let config = self.config();
-        let label = krate.label();
-        let asked = if config.proof_mode == "build" { ProofMode::Build } else { ProofMode::Dev };
-        let started = Instant::now();
-        // The compiler reads the files now. What is typed from here on it doesn't see.
-        let rested = Self::basis_on_disk(&krate);
-        let (cmd, text, ok, report) = loop {
-            let cmd = match &only {
-                Some(name) => project::function_command(&krate, name, &config.bazel, &config.bazel_args),
-                None => project::proof_command(&krate, &asked, &config.bazel, &config.bazel_args),
-            };
-            let what = only.clone().unwrap_or_else(|| label.clone());
-            self.status("proving", &label, format!("Proving {what}…"), 0, 0, 0.0).await;
-            self.refresh_lenses();
-            self.client.log_message(MessageType::INFO, format!("rattle-ls: {} (in {})", cmd.display(), cmd.cwd.display())).await;
-            let (text, ok) = match run(&cmd, config.niceness, config.timeout_secs).await {
-                Ok(o) => o,
-                Err(e) => {
-                    self.client.log_message(MessageType::ERROR, format!("rattle-ls: could not run {}: {e}", cmd.program)).await;
-                    self.status("error", &label, format!("Could not run {}: {e}", cmd.program), 0, 0, started.elapsed().as_secs_f64()).await;
-                    let mut st = self.state.lock().unwrap();
-                    if let Some(cs) = st.crates.get_mut(&label) {
-                        if cs.proof_generation == generation {
-                            cs.proof_running = false;
-                        }
-                    }
-                    return;
-                }
-            };
-            let report = compiler::parse(&text);
-            // Our name for a function isn't always the compiler's. Then check them all.
-            if only.is_some() && report.messages.iter().any(|m| m.message.starts_with("no function's name starts with")) {
-                only = None;
-                if let Some(cs) = self.state.lock().unwrap().crates.get_mut(&label) {
-                    cs.proof_only = None;
-                }
-                continue;
-            }
-            break (cmd, text, ok, report);
-        };
-        let seconds = started.elapsed().as_secs_f64();
-        let mode = if only.is_none() && project::effective_mode(&krate, &asked) == ProofMode::Build { "build" } else { "trial" };
-        let map = diagnostics::path_mapper(krate.module_root.clone(), None);
-        let root = krate.root_file.clone();
-        let (goals, errors, functions, all_proved) = {
-            let mut st = self.state.lock().unwrap();
-            let now = Self::basis_now(&mut st, &krate);
-            let State { docs, crates, .. } = &mut *st;
-            let Some(cs) = crates.get_mut(&label) else { return };
-            if cs.proof_generation != generation {
-                return;
-            }
-            let lines = Buffers(docs);
-            let diags = diagnostics::from_report(&report, &map, &lines);
-            let sources: Vec<Source> = krate
-                .source_files()
-                .into_iter()
-                .filter_map(|path| {
-                    let text = docs.get(&path).cloned().or_else(|| std::fs::read_to_string(&path).ok())?;
-                    let outline = rattlekit_core::outline::parse(&text);
-                    Some(Source { module: names::module_of(&root, &path), path, text, outline })
-                })
-                .collect();
-            cs.results.take(&Run {
-                report: &report,
-                ok,
-                only: only.as_deref(),
-                mode,
-                krate: &krate,
-                sources: &sources,
-                map: &map,
-                diags: &diags,
-                range: &|d| lsp_range(&lines, &d.path, &d.range),
-                basis: &rested,
-            });
-            // What the run said nothing of keeps its goals.
-            match only.as_deref() {
-                Some(name) => cs.proof_diags.retain(|d| d.function.as_deref().is_some_and(|f| !f.starts_with(name))),
-                None => cs.proof_diags.clear(),
-            }
-            cs.proof_diags.extend(diags);
-            cs.proof_running = false;
-            cs.proof_only = None;
-            // Every function that a check of the whole crate would cover.
-            let mut whole = Results::default();
-            whole.take(&Run { report: &compiler::Report { passed: true, ..Default::default() }, ok: true, only: None, mode, krate: &krate, sources: &sources, map: &map, diags: &[], range: &|_| Range::default(), basis: &now });
-            let all_proved = cs.results.all_proved(whole.functions.keys().map(|k| k.as_str()), &now);
-            (cs.results.open_goals(), cs.results.compile_errors, cs.results.views(&now), all_proved)
-        };
-        if !ok && report.messages.is_empty() {
-            let tail: Vec<&str> = text.lines().rev().take(15).collect::<Vec<_>>().into_iter().rev().collect();
-            self.client.log_message(MessageType::WARNING, format!("rattle-ls: {} failed with no message that it understands:\n{}", cmd.display(), tail.join("\n"))).await;
-        }
-        self.publish(&label).await;
-        self.refresh_lenses();
-        // Of one function's check, its own errors say more than the goals that others have.
-        let (state, message) = if goals > 0 && (errors == 0 || only.is_none()) {
-            ("failed", format!("{goals} goal{} not proved in {label}", if goals == 1 { "" } else { "s" }))
-        } else if errors > 0 {
-            ("failed", format!("{errors} error{} in {label}", if errors == 1 { "" } else { "s" }))
-        } else if ok && krate.rule.unproved {
-            ("built", format!("{label} is built, but not proved: its rule has `proved = False`"))
-        } else if let (true, Some(name), false) = (ok, &only, all_proved) {
-            ("partly", format!("`{name}` proved (trial, {seconds:.1} s). Prove the crate to check the rest of {label}."))
-        } else if ok && !all_proved {
-            ("partly", format!("{label} was proved as it was {seconds:.1} s ago ({mode}), and has changed since"))
-        } else if ok {
-            ("proved", format!("{label} proved ({mode}, {seconds:.1} s)"))
-        } else {
-            ("error", format!("{} failed; see the output", cmd.display()))
-        };
-        let params = GoalsParams { label: label.clone(), name: krate.rule.name.clone(), state: state.into(), mode: mode.into(), seconds, errors, functions };
-        if let Some(cs) = self.state.lock().unwrap().crates.get_mut(&label) {
-            cs.told = Some(params.clone());
-        }
-        self.client.send_notification::<GoalsNotification>(params).await;
-        self.status(state, &label, message, goals, errors, seconds).await;
-    }
-
-    fn schedule_check(&self, path: &Path) {
-        let config = self.config();
-        if !config.check_on_change || !is_source(path) || no_proofs_here().is_some() {
-            return;
-        }
-        let Some(krate) = Crate::locate(path) else { return };
-        let Some(fast) = FastCheck::find(&krate, config.compiler.as_deref().map(Path::new)) else { return };
-        let label = krate.label();
-        let generation = {
-            let mut st = self.state.lock().unwrap();
-            let cs = st.crates.entry(label.clone()).or_default();
-            cs.check_generation += 1;
-            cs.check_generation
-        };
-        let this = self.clone();
-        tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(300)).await;
-            this.run_check(krate, fast, generation).await;
-        });
-    }
-
-    async fn run_check(&self, krate: Crate, fast: FastCheck, generation: u64) {
-        let label = krate.label();
-        let config = self.config();
-        // A copy of src/ with the editor's buffers over it.
-        let dir = std::env::temp_dir().join(format!("rattle-ls-{}", std::process::id())).join(format!("{}-{generation}", krate.rule.name));
-        let src = krate.package.join("src");
-        let copy_src = dir.join("src");
-        {
-            let st = self.state.lock().unwrap();
-            if st.crates.get(&label).map(|c| c.check_generation) != Some(generation) {
-                return;
-            }
-            for file in krate.source_files() {
-                let Ok(rel) = file.strip_prefix(&src) else { continue };
-                let to = copy_src.join(rel);
-                let _ = std::fs::create_dir_all(to.parent().unwrap());
-                let text = st.docs.get(&file).cloned().or_else(|| std::fs::read_to_string(&file).ok()).unwrap_or_default();
-                let _ = std::fs::write(&to, text);
-            }
-        }
-        let Ok(root_rel) = krate.root_file.strip_prefix(&src) else {
-            remove_copy(&dir);
-            return;
-        };
-        let cmd = fast.command(&krate, &copy_src.join(root_rel), &dir.join("out"));
-        let output = run(&cmd, config.niceness, 120).await;
-        remove_copy(&dir);
-        let Ok((text, _)) = output else { return };
-        let report = compiler::parse(&text);
-        let map = diagnostics::path_mapper(krate.module_root.clone(), Some((copy_src.clone(), src.clone())));
-        {
-            let mut st = self.state.lock().unwrap();
-            let State { docs, crates, .. } = &mut *st;
-            let Some(cs) = crates.get_mut(&label) else { return };
-            if cs.check_generation != generation {
-                return;
-            }
-            cs.check_diags = diagnostics::from_report(&report, &map, &Buffers(docs));
-        }
-        self.publish(&label).await;
-    }
-
-    /// Runs the static lint rules on an open file and publishes its crate's diagnostics.
+    /// Runs the static lint rules on an open file and publishes its problems.
     async fn lint_file(&self, path: &Path) {
-        let label = {
+        {
             let mut st = self.state.lock().unwrap();
             if !st.config.lint || !path.extension().is_some_and(|e| e == "rt") {
                 return;
             }
             let Some(text) = st.docs.get(path).cloned() else { return };
-            let krate = Crate::locate(path);
-            let label = krate.as_ref().map(|k| k.label()).unwrap_or_else(|| format!("file:{}", path.display()));
-            let facts = match &krate {
+            let facts = match Crate::locate(path) {
                 Some(k) if k.root_file != path => {
                     let open = st.docs.get(&k.root_file).cloned();
                     st.index.load(&k.root_file, open.as_deref()).map(|p| lint::CrateFacts::of_root(&p.outline)).unwrap_or_default()
@@ -687,11 +359,9 @@ impl Backend {
                 _ => lint::CrateFacts::default(),
             };
             let found = lint::lint_source(path, &text, &facts);
-            st.lint.insert(path.to_path_buf(), (label.clone(), found));
-            st.crates.entry(label.clone()).or_default();
-            label
-        };
-        self.publish(&label).await;
+            st.lint.insert(path.to_path_buf(), found);
+        }
+        self.publish(HashSet::from([path.to_path_buf()])).await;
     }
 
     /// The crate's files, with the editor's text where a file is open.
@@ -699,65 +369,22 @@ impl Backend {
         krate.source_files().into_iter().map(|p| { let t = st.docs.get(&p).cloned(); (p, t) }).collect()
     }
 
-    /// What the crate's proofs rest on, as its files are.
-    fn basis_on_disk(krate: &Crate) -> Basis {
-        let files: Vec<(PathBuf, rattlekit_core::outline::Outline, basis::Shape)> = krate
-            .source_files()
-            .into_iter()
-            .filter_map(|p| {
-                let text = std::fs::read_to_string(&p).ok()?;
-                let outline = rattlekit_core::outline::parse(&text);
-                let shape = basis::Shape::of(&text, &outline);
-                Some((p, outline, shape))
-            })
-            .collect();
-        basis::of_crate(krate, files.iter().map(|(p, o, s)| (p.as_path(), o, s.clone())))
-    }
-
-    /// The same, with the editor's text where a file is open.
-    fn basis_now(st: &mut State, krate: &Crate) -> Basis {
-        let files = Self::crate_files(st, krate);
-        for (p, t) in &files {
-            st.index.load(p, t.as_deref());
-        }
-        let index = &st.index;
-        basis::of_crate(krate, files.iter().filter_map(|(p, _)| index.peek(p).map(|f| (p.as_path(), &f.outline, f.shape().clone()))))
-    }
-
-    /// What is known of a function, by the compiler's name for it. `now` is what its proof would
-    /// rest on as the text stands.
-    fn fn_status(st: &State, krate: &Crate, module: &[String], name: &str, now: &Basis) -> Option<String> {
-        if krate.rule.unproved {
-            return Some("not proved: the rule has `proved = False`".into());
-        }
-        if names::is_unproved_module(&krate.rule.unproved_modules, module) {
-            return Some("not proved: the rule lists this module in `unproved`".into());
-        }
-        let cs = st.crates.get(&krate.label())?;
-        if cs.proof_running && cs.proof_only.as_deref().is_none_or(|p| name.starts_with(p)) {
-            return Some("proving…".into());
-        }
-        let f = cs.results.functions.get(name)?;
-        Some(match f.view.goals.len() {
-            0 if f.view.status == "open" => "✗ not proved".into(),
-            0 if !cs.results.is_proved(name, now) => CHANGED.into(),
-            0 if f.mode == "build" => "✓ proved".into(),
-            0 => "✓ proved (trial)".into(),
-            1 => "✗ 1 goal not proved".into(),
-            n => format!("✗ {n} goals not proved"),
-        })
-    }
-
-    /// The module of a crate's file and the compiler's names of its functions, by where each
-    /// function's name starts.
-    fn names_of(st: &mut State, krate: &Crate, path: &Path) -> (Vec<String>, HashMap<usize, String>) {
-        let module = names::module_of(&krate.root_file, path);
+    /// The compiler's names of a file's functions, by where each function's name starts.
+    fn names_of(st: &mut State, path: &Path) -> HashMap<usize, String> {
+        let module = Self::module_of(st, path);
         let open = st.docs.get(path).cloned();
-        let names = match st.index.load(path, open.as_deref()) {
+        match st.index.load(path, open.as_deref()) {
             Some(p) => names::functions(&p.outline, &module).into_iter().map(|f| (f.item.name_span.start, f.compiler)).collect(),
             None => HashMap::new(),
-        };
-        (module, names)
+        }
+    }
+
+    /// Takes the client's settings, and what to tell the user of wrong ones.
+    fn configure(&self, value: &Value) -> (Config, Vec<String>) {
+        let (new, mut problems) = Config::read(value);
+        let mut st = self.state.lock().unwrap();
+        problems.retain(|p| st.wrong.insert(p.clone()));
+        (std::mem::replace(&mut st.config, new), problems)
     }
 
     /// The items that a name at `ws` may mean, the likeliest first, and how many of them to show:
@@ -836,7 +463,7 @@ impl Backend {
                     self.client.log_message(MessageType::INFO, format!("rattle-ls: {} (in {})", build.display(), build.cwd.display())).await;
                     let built = run(&build, config.niceness, config.timeout_secs).await;
                     self.status("idle", "", "rattle-ls is running.".into(), 0, 0, 0.0).await;
-                    let (log, _) = built.map_err(|e| format!("could not run {}: {e}", build.program))?;
+                    let log = built.map_err(|e| format!("could not run {}: {e}", build.program))?.tail();
                     if !program.is_file() {
                         return Err(format!("{} made no formatter:\n{log}", build.display()));
                     }
@@ -844,66 +471,19 @@ impl Backend {
                 program
             }
         };
-        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let dir = std::env::temp_dir().join(format!("rattle-ls-{}", std::process::id())).join(format!("format-{}", NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
-        let copy = dir.join(path.file_name().unwrap_or("file.rt".as_ref()));
-        std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&copy, text)).map_err(|e| e.to_string())?;
-        let cmd = project::Command { program: program.display().to_string(), args: vec![copy.display().to_string()], cwd: dir.clone() };
+        let folder = scratch::new().map_err(|e| e.to_string())?;
+        // The copy keeps the extension, by which the formatter knows its language.
+        let copy = folder.path().join("file").with_extension(path.extension().unwrap_or("rt".as_ref()));
+        std::fs::write(&copy, text).map_err(|e| e.to_string())?;
+        let cmd = project::Command { program: program.display().to_string(), args: vec![copy.display().to_string()], cwd: folder.path().to_path_buf() };
         let done = run(&cmd, 0, 30).await;
         let formatted = std::fs::read_to_string(&copy);
-        remove_copy(&dir);
-        let (said, ok) = done.map_err(|e| format!("could not run {}: {e}", program.display()))?;
-        if !ok {
-            return Err(said.trim().replace(&copy.display().to_string(), &path.display().to_string()));
+        let done = done.map_err(|e| format!("could not run {}: {e}", program.display()))?;
+        if !done.ok {
+            return Err(done.both().trim().replace(&copy.display().to_string(), &path.display().to_string()));
         }
         formatted.map_err(|e| e.to_string())
     }
-}
-
-/// A command's process group, stopped as a whole if the command is given up: `bazel run` ends as a
-/// script whose child is the prover. (Bazel's server is in a session of its own, and stays.)
-#[cfg_attr(not(unix), allow(dead_code))]
-struct Group(Option<u32>);
-
-impl Drop for Group {
-    fn drop(&mut self) {
-        #[cfg(unix)]
-        if let Some(pid) = self.0 {
-            // SAFETY: `kill` takes no memory; the group is the one that `process_group(0)` made.
-            unsafe { libc::kill(-(pid as i32), libc::SIGKILL) };
-        }
-    }
-}
-
-async fn run(cmd: &project::Command, niceness: i32, timeout_secs: u64) -> std::io::Result<(String, bool)> {
-    let mut c = if niceness > 0 {
-        let mut c = tokio::process::Command::new("nice");
-        c.arg("-n").arg(niceness.to_string()).arg(&cmd.program);
-        c
-    } else {
-        tokio::process::Command::new(&cmd.program)
-    };
-    c.args(&cmd.args)
-        .current_dir(&cmd.cwd)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true);
-    #[cfg(unix)]
-    c.process_group(0);
-    let child = c.spawn()?;
-    let mut group = Group(child.id());
-    let out = match tokio::time::timeout(Duration::from_secs(timeout_secs), child.wait_with_output()).await {
-        Ok(r) => {
-            group.0 = None;
-            r?
-        }
-        Err(_) => return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, format!("timed out after {timeout_secs} s"))),
-    };
-    let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
-    text.push('\n');
-    text.push_str(&String::from_utf8_lossy(&out.stderr));
-    Ok((text, out.status.success()))
 }
 
 #[tower_lsp::async_trait]
@@ -913,10 +493,10 @@ impl LanguageServer for Backend {
             let opts = opts.get("rattle").cloned().unwrap_or(opts);
             // Not a setting: VS Code's extension says that it has the command for this.
             self.state.lock().unwrap().client.parameter_hints = opts.get("parameterHintsCommand").and_then(|v| v.as_bool()).unwrap_or(false);
-            if let Ok(c) = serde_json::from_value::<Config>(opts) {
-                self.state.lock().unwrap().config = c;
-            }
+            self.configure(&opts);
         }
+        let watches = params.capabilities.workspace.as_ref().and_then(|w| w.did_change_watched_files).and_then(|w| w.dynamic_registration).unwrap_or(false);
+        self.state.lock().unwrap().watches = watches;
         let snippets = params
             .capabilities
             .text_document
@@ -956,41 +536,66 @@ impl LanguageServer for Backend {
 
     async fn initialized(&self, _: InitializedParams) {
         self.client.log_message(MessageType::INFO, format!("rattle-ls {} ready", env!("CARGO_PKG_VERSION"))).await;
+        let (notes, watches) = {
+            let st = self.state.lock().unwrap();
+            // A client shows nothing before this.
+            (st.wrong.iter().cloned().collect::<Vec<_>>(), st.watches)
+        };
+        for note in notes {
+            self.client.show_message(MessageType::WARNING, note).await;
+        }
+        tokio::spawn(self.clone().keep_looking());
+        if watches {
+            // Another program can change what a proof rests on, such as `git checkout`.
+            let globs = ["**/*.{rt,rs,antt,bzl}", "**/{BUILD,BUILD.bazel,MODULE.bazel,.bazelrc}"];
+            let watchers = globs.map(|g| FileSystemWatcher { glob_pattern: GlobPattern::String(g.into()), kind: None }).to_vec();
+            let options = serde_json::to_value(DidChangeWatchedFilesRegistrationOptions { watchers }).ok();
+            let wanted = Registration { id: "rattle-files".into(), method: "workspace/didChangeWatchedFiles".into(), register_options: options };
+            let client = self.client.clone();
+            tokio::spawn(async move {
+                let _ = client.register_capability(vec![wanted]).await;
+            });
+        }
+    }
+
+    async fn did_change_watched_files(&self, _: DidChangeWatchedFilesParams) {
+        self.retell(None).await;
     }
 
     async fn shutdown(&self) -> Result<()> {
         let mut st = self.state.lock().unwrap();
+        for ps in st.packages.values_mut() {
+            ps.stop();
+        }
         for cs in st.crates.values_mut() {
-            if let Some(t) = cs.proof_task.take() {
-                t.abort();
-            }
+            cs.stop_checking();
         }
         Ok(())
     }
 
     async fn did_change_configuration(&self, params: DidChangeConfigurationParams) {
         let value = params.settings.get("rattle").cloned().unwrap_or(params.settings);
-        let Ok(new) = serde_json::from_value::<Config>(value) else { return };
+        let (old, problems) = self.configure(&value);
+        for problem in problems {
+            self.client.show_message(MessageType::WARNING, problem).await;
+        }
         // What a setting turns off goes away at once, and what it turns on comes back.
-        let (open, labels, lens_changed) = {
+        let (open, files, lens_changed, bazel_changed) = {
             let mut st = self.state.lock().unwrap();
-            let old = std::mem::replace(&mut st.config, new);
+            let mut files = HashSet::new();
             if !st.config.lint {
-                st.lint.clear();
+                files.extend(st.lint.drain().map(|(f, _)| f));
             }
             if !st.config.check_on_change {
-                for cs in st.crates.values_mut() {
-                    cs.check_generation += 1;
-                    cs.check_diags.clear();
-                }
+                files.extend(st.crates.values_mut().flat_map(|cs| cs.stop_checking()));
             }
             let again = st.config.lint != old.lint || st.config.check_on_change != old.check_on_change;
             let open: Vec<PathBuf> = if again { st.docs.keys().cloned().collect() } else { Vec::new() };
-            let labels: Vec<String> = if again { st.crates.keys().cloned().collect() } else { Vec::new() };
-            (open, labels, st.config.code_lens != old.code_lens)
+            (open, files, st.config.code_lens != old.code_lens, (&st.config.bazel, &st.config.bazel_args) != (&old.bazel, &old.bazel_args))
         };
-        for label in labels {
-            self.publish(&label).await;
+        self.publish(files).await;
+        if bazel_changed {
+            self.forget_proofs().await;
         }
         for path in open {
             self.lint_file(&path).await;
@@ -1006,6 +611,7 @@ impl LanguageServer for Backend {
         self.state.lock().unwrap().docs.insert(path.clone(), params.text_document.text);
         self.lint_file(&path).await;
         self.schedule_check(&path);
+        self.retell(Some(&path)).await;
     }
 
     async fn did_change(&self, params: DidChangeTextDocumentParams) {
@@ -1015,40 +621,29 @@ impl LanguageServer for Backend {
         }
         self.lint_file(&path).await;
         self.schedule_check(&path);
+        self.retell(Some(&path)).await;
     }
 
     async fn did_save(&self, params: DidSaveTextDocumentParams) {
         let Some(path) = path_of(&params.text_document.uri) else { return };
         if self.config().proof_on_save {
-            self.prove(&path, None, false).await;
-            return;
-        }
-        // No new proof, so a panel has to hear what the edits took away from the last one.
-        let Some(krate) = Crate::locate(&path) else { return };
-        let told = {
-            let mut st = self.state.lock().unwrap();
-            let now = Self::basis_now(&mut st, &krate);
-            st.crates.get_mut(&krate.label()).and_then(|cs| {
-                let mut p = cs.told.clone()?;
-                p.functions = cs.results.views(&now);
-                if p.state == "proved" && p.functions.iter().any(|f| f.status == "changed") {
-                    p.state = "partly".into();
-                }
-                cs.told = Some(p.clone());
-                Some(p)
-            })
-        };
-        if let Some(p) = told {
-            self.client.send_notification::<GoalsNotification>(p).await;
+            self.prove(&path, Ask::All, false).await;
+        } else {
+            // No new proof, so what the edit took away from the last one has to go.
+            self.retell(None).await;
         }
     }
 
     async fn did_close(&self, params: DidCloseTextDocumentParams) {
         let Some(path) = path_of(&params.text_document.uri) else { return };
-        let mut st = self.state.lock().unwrap();
-        st.docs.remove(&path);
-        st.lint.remove(&path);
-        st.index.forget_editor_text(&path);
+        {
+            let mut st = self.state.lock().unwrap();
+            st.docs.remove(&path);
+            st.lint.remove(&path);
+            st.index.forget_editor_text(&path);
+        }
+        self.publish(HashSet::from([path.clone()])).await;
+        self.retell(Some(&path)).await;
     }
 
     async fn hover(&self, params: HoverParams) -> Result<Option<Hover>> {
@@ -1066,15 +661,15 @@ impl LanguageServer for Backend {
         if found.is_empty() {
             return Ok(None);
         }
-        let krate = Crate::locate(&path);
+        let package = Package::of(&path);
         let total = found.len();
         let mut parts = Vec::new();
         for (p, item, parent) in found.iter().take(shown) {
-            let status = match &krate {
-                Some(k) if item.kind == ItemKind::Fn && p.starts_with(&k.package) => {
-                    let (module, names) = Self::names_of(&mut st, k, p);
-                    let now = Self::basis_now(&mut st, k);
-                    names.get(&item.name_span.start).and_then(|n| Self::fn_status(&st, k, &module, n, &now))
+            let status = match &package {
+                Some(k) if item.kind == ItemKind::Fn && p.starts_with(&k.dir) => {
+                    let names = Self::names_of(&mut st, p);
+                    let title = names.get(&item.name_span.start).map(|n| Self::title(&st, k, p, n, &Now::new(&st.docs)).0);
+                    title.filter(|t| t != "▶ prove").map(|t| t.trim_start_matches("▶ ").to_string())
                 }
                 _ => None,
             };
@@ -1150,13 +745,12 @@ impl LanguageServer for Backend {
         }
         let uri = params.text_document.uri;
         let Some(path) = path_of(&uri).filter(|p| is_source(p)) else { return Ok(None) };
-        let Some(krate) = Crate::locate(&path) else { return Ok(None) };
+        let Some(package) = Package::of(&path) else { return Ok(None) };
         if no_proofs_here().is_some() {
             return Ok(None);
         }
         let mut st = self.state.lock().unwrap();
-        let (module, names) = Self::names_of(&mut st, &krate, &path);
-        let now = Self::basis_now(&mut st, &krate);
+        let names = Self::names_of(&mut st, &path);
         let open = st.docs.get(&path).cloned();
         let (starts, text) = {
             let Some(parsed) = st.index.load(&path, open.as_deref()) else { return Ok(None) };
@@ -1164,14 +758,14 @@ impl LanguageServer for Backend {
             (starts, parsed.text.clone())
         };
         let idx = LineIndex::new(&text);
+        let now = Now::new(&st.docs);
         let mut lenses = Vec::new();
         for at in starts {
             let Some(name) = names.get(&at) else { continue };
             let pos = idx.position(&text, at);
             let range = Range::new(Position::new(pos.line, 0), Position::new(pos.line, 0));
-            let title = Self::fn_status(&st, &krate, &module, name, &now).unwrap_or_else(|| "▶ prove".into());
-            // One that the rule leaves out has nothing to run.
-            let command = if title.starts_with("not proved:") { String::new() } else { "rattle-ls.prove".into() };
+            let (title, can_run) = Self::title(&st, &package, &path, name, &now);
+            let command = if can_run { "rattle-ls.prove".into() } else { String::new() };
             lenses.push(CodeLens {
                 range,
                 command: Some(Command { title, command, arguments: Some(vec![Value::String(uri.to_string()), Value::String(name.clone())]) }),
@@ -1289,9 +883,9 @@ impl LanguageServer for Backend {
     async fn execute_command(&self, params: ExecuteCommandParams) -> Result<Option<Value>> {
         if params.command == "rattle-ls.prove" || params.command == "rattle.prove" {
             let uri = params.arguments.first().and_then(|a| a.as_str()).and_then(|u| Url::parse(u).ok());
-            let function = params.arguments.get(1).and_then(|a| a.as_str()).map(|f| f.to_string());
+            let function = params.arguments.get(1).and_then(|a| a.as_str()).map(|f| Ask::Function(f.to_string()));
             if let Some(path) = uri.as_ref().and_then(path_of) {
-                self.prove(&path, function, true).await;
+                self.prove(&path, function.unwrap_or(Ask::All), true).await;
             }
         }
         Ok(None)

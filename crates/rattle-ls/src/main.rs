@@ -8,11 +8,14 @@
 //! - It formats a file with Rattle's own formatter.
 //! - `rattle/goals` tells a client the open goals of each function, for a panel.
 
-mod basis;
+mod check;
 mod complete;
+mod config;
 mod cursor;
 mod index;
+mod process;
 mod proofs;
+mod scratch;
 mod server;
 mod text;
 
@@ -32,6 +35,7 @@ async fn main() {
         );
         return;
     }
+    scratch::sweep();
     let stdin = tokio::io::stdin();
     let stdout = tokio::io::stdout();
     let (service, socket) = LspService::build(server::Backend::new)

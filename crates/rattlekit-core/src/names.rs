@@ -2,8 +2,7 @@
 //! `NAME.dev -- --only PREFIX`: the module's path, then the impl's header, then the function, with
 //! every run of other characters written as `-`.
 
-use std::path::Path;
-
+use crate::modules::{Conditions, Presence};
 use crate::outline::{Item, ItemKind, Outline};
 
 /// A function with its names.
@@ -14,22 +13,20 @@ pub struct Named<'a> {
     /// For people: `Pair::sum`, `deep::er::two`.
     pub shown: String,
     pub item: &'a Item,
-    /// A `#[test]`, or in a `#[cfg(test)]` module: `NAME.dev` doesn't prove it, and a build does.
-    pub is_test: bool,
+    /// Whether the crate has it, by its own attributes and those of all that it is in.
+    pub presence: Presence,
+    /// The parts of the compiler's name: the module and the impl's header, then the function.
+    holder: String,
+    in_impl: bool,
 }
 
-/// The module of a file, from its path under the folder of the crate's root: `deep/er.rt` is
-/// `deep::er`. The root is no module.
-pub fn module_of(root_file: &Path, file: &Path) -> Vec<String> {
-    if root_file == file {
-        return Vec::new();
+impl Named<'_> {
+    /// The name of the `n`th function with this one's name. The compiler numbers impls whose
+    /// headers read the same, as `impl Size for Few` and `impl Size for &Few`: the second is
+    /// `impl-Size-for-Few-2`.
+    pub fn twin(&self, n: usize) -> Option<String> {
+        self.in_impl.then(|| format!("{}-{n}-{}", self.holder, self.item.name))
     }
-    let Some(rel) = root_file.parent().and_then(|dir| file.strip_prefix(dir).ok()) else { return Vec::new() };
-    let mut parts: Vec<String> = rel.with_extension("").components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
-    if parts.len() > 1 && parts.last().is_some_and(|p| p == "mod") {
-        parts.pop();
-    }
-    parts
 }
 
 fn dashed(text: &str) -> String {
@@ -49,20 +46,25 @@ pub fn impl_target(header: &str) -> Option<String> {
     path.rsplit("::").next().filter(|s| !s.is_empty()).map(|s| s.to_string())
 }
 
-/// Whether an item is compiled only for tests.
-pub fn is_for_tests(item: &Item) -> bool {
-    item.attrs.iter().any(|a| a.name == "test" || (a.name == "cfg" && a.text.contains("(test)")))
-}
-
 /// Every function of a file that has a name in the compiler's sense, in order.
 pub fn functions<'a>(outline: &'a Outline, module: &[String]) -> Vec<Named<'a>> {
-    fn go<'a>(items: &'a [Item], module: &mut Vec<String>, holder: Option<&Item>, in_tests: bool, out: &mut Vec<Named<'a>>) {
+    functions_under(outline, module, &Conditions::default(), false, Presence::Here)
+}
+
+/// The same, with what the crate's conditions make of each. `presence` is the file's own.
+pub fn functions_under<'a>(outline: &'a Outline, module: &[String], conditions: &Conditions, is_rs: bool, presence: Presence) -> Vec<Named<'a>> {
+    struct Walk<'c> {
+        module: Vec<String>,
+        conditions: &'c Conditions,
+        is_rs: bool,
+    }
+    fn go<'a>(items: &'a [Item], w: &mut Walk, holder: Option<&Item>, around: Presence, out: &mut Vec<Named<'a>>) {
         for item in items {
-            let is_test = in_tests || is_for_tests(item);
+            let presence = around.and(w.conditions.presence(&item.attrs, w.is_rs));
             match item.kind {
                 ItemKind::Fn => {
-                    let mut compiler: Vec<String> = module.clone();
-                    let mut shown: Vec<String> = module.clone();
+                    let mut compiler: Vec<String> = w.module.clone();
+                    let mut shown: Vec<String> = w.module.clone();
                     if let Some(h) = holder {
                         compiler.push(dashed(&h.name));
                         shown.push(match h.kind {
@@ -70,22 +72,23 @@ pub fn functions<'a>(outline: &'a Outline, module: &[String]) -> Vec<Named<'a>> 
                             _ => h.name.clone(),
                         });
                     }
+                    let held = compiler.join("-");
                     compiler.push(item.name.clone());
                     shown.push(item.name.clone());
-                    out.push(Named { compiler: compiler.join("-"), shown: shown.join("::"), item, is_test });
+                    out.push(Named { compiler: compiler.join("-"), shown: shown.join("::"), item, presence, holder: held, in_impl: holder.is_some_and(|h| h.kind == ItemKind::Impl) });
                 }
                 ItemKind::Mod => {
-                    module.push(item.name.clone());
-                    go(&item.children, module, None, is_test, out);
-                    module.pop();
+                    w.module.push(item.name.clone());
+                    go(&item.children, w, None, presence, out);
+                    w.module.pop();
                 }
-                ItemKind::Impl | ItemKind::Trait => go(&item.children, module, Some(item), is_test, out),
+                ItemKind::Impl | ItemKind::Trait => go(&item.children, w, Some(item), presence, out),
                 _ => {}
             }
         }
     }
     let mut out = Vec::new();
-    go(&outline.items, &mut module.to_vec(), None, false, &mut out);
+    go(&outline.items, &mut Walk { module: module.to_vec(), conditions, is_rs }, None, presence, &mut out);
     out
 }
 
@@ -120,15 +123,18 @@ mod tests {
         assert_eq!(shown, ["Account::add", "Pair::more", "Account::sum", "Pair::sum", "inline::go", "outer"]);
         assert_eq!(function_at(&f, src.find("inner").unwrap()).unwrap().compiler, "outer");
         let far = parse("impl crate::Account { pub fn far(self) {} }");
-        let module = module_of(Path::new("/c/src/main.rt"), Path::new("/c/src/deep/er.rt"));
-        assert_eq!(functions(&far, &module)[0].compiler, "deep-er-impl-crate-Account-far");
+        assert_eq!(functions(&far, &["deep".into(), "er".into()])[0].compiler, "deep-er-impl-crate-Account-far");
     }
 
     #[test]
-    fn knows_tests() {
-        let o = parse("fn a() {}\n#[test]\nfn b() {}\n#[cfg(test)]\nmod tests { fn c() {} mod deep { fn d() {} } }\n#[cfg(feature = \"test\")]\nfn e() {}");
-        let tests: Vec<String> = functions(&o, &[]).into_iter().filter(|f| f.is_test).map(|f| f.item.name.clone()).collect();
-        assert_eq!(tests, ["b", "c", "d"]);
+    fn conditions_reach_what_is_inside() {
+        let o = parse("fn a() {}\n#[test]\nfn b() {}\n#[cfg(test)]\nmod tests { fn c() {} mod deep { fn d() {} } }\n#[cfg(windows)]\nimpl X { fn e() {} }\nimpl X { #[cfg($x)] fn f() {} }");
+        let all: Vec<(String, Presence)> = functions_under(&o, &[], &Conditions::default(), true, Presence::Here).into_iter().map(|f| (f.item.name.clone(), f.presence)).collect();
+        use Presence::*;
+        assert_eq!(all, [("a", Here), ("b", ForTests), ("c", ForTests), ("d", ForTests), ("e", LeftOut), ("f", Unknown)].map(|(n, p)| (n.to_string(), p)));
+        assert!(functions_under(&o, &[], &Conditions::default(), true, Unknown).iter().all(|f| f.presence != Here));
+        let named = functions(&o, &["m".into()]);
+        assert_eq!((named[0].twin(2), named[4].twin(2)), (None, Some("m-impl-X-2-e".into())));
     }
 
     #[test]

@@ -15,7 +15,6 @@ use serde_json::json;
 
 #[test]
 fn hover_symbols_definition_and_typing_errors() {
-    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let Some(rattle) = rattle_src() else { return };
     let pkg = Package::new(&rattle, "hover");
     let main = pkg.main();
@@ -81,7 +80,6 @@ fn hover_symbols_definition_and_typing_errors() {
 /// method must find Rattle's library through the override's `path`, absolute or relative.
 #[test]
 fn std_hover_from_an_external_module() {
-    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let Some(rattle) = rattle_src() else { return };
     let rattle = std::fs::canonicalize(&rattle).unwrap();
     let base = std::env::temp_dir().join(format!("rattlekit-outside-{}", std::process::id()));
@@ -126,7 +124,6 @@ fn std_hover_from_an_external_module() {
 
 #[test]
 fn proof_goals_on_save() {
-    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let Some(rattle) = rattle_src() else { return };
     let pkg = Package::new(&rattle, "goals");
     let main = pkg.main();
@@ -194,7 +191,6 @@ fn proof_goals_on_save() {
 
 #[test]
 fn lint_rules_on_open_files() {
-    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/lint_demo/src/lib.rt");
     let u = uri(&file);
     let text = std::fs::read_to_string(&file).unwrap();
@@ -239,7 +235,6 @@ fn goals_of(lsp: &mut Lsp) -> serde_json::Value {
 /// that the rule leaves out of its theorem, too.
 #[test]
 fn a_method_with_goals_is_not_proved() {
-    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let Some(rattle) = rattle_src() else { return };
     let pkg = Package::of(&rattle, "accounts", "methods");
     let main = pkg.main();
@@ -265,7 +260,8 @@ fn a_method_with_goals_is_not_proved() {
     assert_eq!(goals["name"], json!(pkg.name));
     let f = goals["functions"].as_array().unwrap();
     let names: Vec<&str> = f.iter().map(|f| f["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["Account::add", "deposit", "fee", "main"]);
+    assert_eq!(names, ["Account::add", "deposit", "fee", "main", "raw::next"]);
+    assert_eq!((&f[4]["status"], &f[4]["note"]), (&json!("unchecked"), &json!("the rule lists this module in `unproved`")));
     assert_eq!(f[0]["compilerName"], "impl-Account-add");
     assert_eq!(f[0]["location"]["range"]["start"], json!({"line": 14, "character": 11}));
     let goal = &f[0]["goals"][0];
@@ -281,12 +277,10 @@ fn a_method_with_goals_is_not_proved() {
     lsp.drain();
     lsp.change(&u, 2, &fixed);
     lsp.request("rattle/prove", json!({"uri": u, "function": "deposit"}));
-    let goals = goals_of(&mut lsp);
     let done = lsp.proof_done();
     assert_eq!(done["params"]["goals"], 1);
-    let status = |goals: &serde_json::Value| goals["functions"].as_array().unwrap().iter().map(|f| format!("{} {}", f["name"].as_str().unwrap(), f["status"].as_str().unwrap())).collect::<Vec<_>>();
-    // A caller's proof rests on `deposit`'s contract, which is another now.
-    assert_eq!(status(&goals), ["Account::add open", "deposit proved", "fee changed", "main changed"]);
+    // The file that the others' proofs rest on is another now.
+    assert_eq!(lsp.panel(), ["impl-Account-add open 1", "deposit proved 0", "fee changed 0", "main changed 0", "raw-next unchecked 0"]);
     let titles: Vec<String> = lenses(&mut lsp, &u).into_iter().map(|l| l.1).collect();
     assert_eq!(titles, ["✗ 1 goal not proved", "✓ proved (trial)", "▶ prove again (changed since its proof)", "▶ prove again (changed since its proof)"]);
     let diags = lsp.latest_diagnostics(&u);
@@ -297,8 +291,8 @@ fn a_method_with_goals_is_not_proved() {
     // By the cursor's place, for a command on the function that it is in.
     lsp.drain();
     lsp.request("rattle/prove", json!({"uri": u, "position": {"line": 25, "character": 4}}));
-    assert_eq!(goals_of(&mut lsp)["functions"].as_array().unwrap().len(), 4);
     assert_eq!(lsp.proof_done()["params"]["goals"], 1);
+    assert_eq!(lsp.panel(), ["impl-Account-add open 1", "deposit proved 0", "fee changed 0", "main changed 0", "raw-next unchecked 0"]);
     lsp.wait_quiet();
     let ran = |lsp: &Lsp| lsp.seen.iter().filter_map(|v| v["params"]["message"].as_str().map(|s| s.to_string())).filter(|m| m.contains("--only")).collect::<Vec<_>>();
     assert!(ran(&lsp)[0].contains("--only deposit --no-callees"), "{:?}", ran(&lsp));
@@ -306,14 +300,13 @@ fn a_method_with_goals_is_not_proved() {
     // A name that the compiler doesn't have falls back to the whole crate.
     lsp.drain();
     lsp.request("rattle/prove", json!({"uri": u, "function": "no-such-function"}));
-    assert_eq!(status(&goals_of(&mut lsp)).len(), 4);
     assert_eq!(lsp.proof_done()["params"]["goals"], 1);
+    assert_eq!(lsp.panel(), ["impl-Account-add open 1", "deposit proved 0", "fee proved 0", "main proved 0", "raw-next unchecked 0"]);
 }
 
 /// Saving a proof checks the crate again.
 #[test]
 fn saving_an_antt_file_proves_the_crate() {
-    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let Some(rattle) = rattle_src() else { return };
     let pkg = Package::new(&rattle, "anttsave");
     let proofs = pkg.dir.join("proofs/Lib.antt");
@@ -328,7 +321,6 @@ fn saving_an_antt_file_proves_the_crate() {
 /// With Rattle's own formatter, from the checkout. A file that it refuses stays as it is.
 #[test]
 fn formats_with_rattles_formatter() {
-    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let Some(rattle) = rattle_src() else { return };
     let pkg = Package::new(&rattle, "format");
     let main = pkg.main();
@@ -354,7 +346,6 @@ fn formats_with_rattles_formatter() {
 /// to 0.1.3 the server took `compiler: ""` as a path, so no type error ever showed as you typed.
 #[test]
 fn type_errors_with_vs_codes_settings() {
-    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let Some(rattle) = rattle_src() else { return };
     let pkg = Package::new(&rattle, "settings");
     let main = pkg.main();
@@ -370,12 +361,11 @@ fn type_errors_with_vs_codes_settings() {
     }
 }
 
-/// "Proved" is said only of what was proved: not of a test, which `NAME.dev` leaves out; not of code
-/// that changed since; not of a crate of which one function was checked. And a goal in code that a
-/// macro wrote is counted, though no function of the text has it.
+/// "Proved" is said only of what was proved: not of a test, and not of a crate of which one function
+/// was checked. And a goal in code that a macro wrote is counted, though no function of the text has
+/// it. The other ways to be wrong are in `proved.rs`.
 #[test]
 fn proved_means_proved() {
-    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let Some(rattle) = rattle_src() else { return };
     let pkg = Package::of(&rattle, "accounts", "means");
     let main = pkg.main();
@@ -393,29 +383,38 @@ fn proved_means_proved() {
     // One function alone: the crate isn't proved.
     lsp.request("rattle/prove", json!({"uri": u, "function": "user"}));
     let goals = goals_of(&mut lsp);
-    assert_eq!(show(&goals), ["user proved 0"]);
+    assert_eq!(show(&goals), ["user proved 0", "overflows unchecked 0"]);
     assert_eq!(lsp.proof_done()["params"]["state"], "partly");
 
-    // The whole crate: the macro's goal counts, and the test has no verdict.
+    // The whole crate: the macro's goal counts, and the test has no verdict. The panel hears of the
+    // goal first, and then of what a second check confirms.
     lsp.save(&u);
     let goals = goals_of(&mut lsp);
-    assert_eq!(show(&goals), ["made open 1", "small proved 0", "user proved 0", "main proved 0"]);
+    assert_eq!(show(&goals)[0], "made open 1");
+    assert!(show(&goals).iter().all(|f| !f.contains("proved")), "{goals:#}");
+    let goals = goals_of(&mut lsp);
+    assert_eq!(show(&goals), ["made open 1", "small proved 0", "user proved 0", "overflows unchecked 0", "main proved 0"]);
     let done = lsp.proof_done();
     assert_eq!((&done["params"]["state"], &done["params"]["goals"]), (&json!("failed"), &json!(1)));
-    let titles = |lsp: &mut Lsp| lenses(lsp, &u).into_iter().map(|l| l.1).collect::<Vec<_>>();
-    assert_eq!(titles(&mut lsp), ["✓ proved (trial)", "✓ proved (trial)", "▶ prove", "✓ proved (trial)"]);
+    let titles: Vec<String> = lenses(&mut lsp, &u).into_iter().map(|l| l.1).collect();
+    assert_eq!(titles, ["✓ proved (trial)", "✓ proved (trial)", "not checked: a test, and rattle-ls doesn't tell which tests are proved", "✓ proved (trial)"]);
+}
 
-    // An edit in a body takes back only that function's; a comment, none; a contract, all.
-    let again = "▶ prove again (changed since its proof)";
-    lsp.change(&u, 2, &text.replace("{ small(1) }", "{ small(2) }"));
-    assert_eq!(titles(&mut lsp), ["✓ proved (trial)", again, "▶ prove", "✓ proved (trial)"]);
-    lsp.change(&u, 3, &text.replace("pub fn user", "// A note.\npub fn user"));
-    assert_eq!(titles(&mut lsp), ["✓ proved (trial)", "✓ proved (trial)", "▶ prove", "✓ proved (trial)"]);
-    lsp.change(&u, 4, &text.replace("n < 9", "n < 1"));
-    assert_eq!(titles(&mut lsp), [again, again, "▶ prove", again]);
-
-    // With no proof on save, a save still tells a panel what no longer holds.
-    lsp.notify("workspace/didChangeConfiguration", json!({"settings": {"rattle": {"proofOnSave": false, "bazel": bazel()}}}));
+/// The compiler takes the start of a name, so a function whose name starts a failing one's can't be
+/// confirmed by itself. Then it isn't called proved.
+#[test]
+fn what_cannot_be_confirmed_is_not_proved() {
+    let Some(rattle) = rattle_src() else { return };
+    let pkg = Package::of(&rattle, "accounts", "confirm");
+    let main = pkg.main();
+    let u = uri(&main);
+    let text = "#![targets(\"x86_64-linux\")]\n#![total]\nmod raw;\npub fn pay(n: u32) -> u32 { n / 2 }\npub fn pay_twice(n: u32) -> u32 { n + n }\npub fn tax(n: u32) -> u32 { n / 9 }\n#[partial]\n#[unconfined]\nfn main() {}\n";
+    std::fs::write(&main, text).unwrap();
+    let mut lsp = Lsp::start();
+    lsp.init(&rattle);
+    lsp.open(&u, text);
     lsp.save(&u);
-    assert_eq!(show(&goals_of(&mut lsp)), ["made open 1", "small changed 0", "user changed 0", "main changed 0"]);
+    assert_eq!(lsp.proof_done()["params"]["goals"], 1);
+    let titles: Vec<String> = lenses(&mut lsp, &u).into_iter().map(|l| l.1).collect();
+    assert_eq!(titles, ["not checked: no goal was reported, but the check didn't confirm it either", "✗ 1 goal not proved", "✓ proved (trial)", "✓ proved (trial)"]);
 }

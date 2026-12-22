@@ -114,6 +114,7 @@ pub struct Item {
     /// The signature, from the first qualifier to the end of the return type and `where`.
     pub signature: String,
     pub clauses: Vec<Clause>,
+    /// The braces of a function, of a type's fields, or of a module that is written in place.
     pub body: Option<Span>,
     pub children: Vec<Item>,
     pub unsafe_blocks: Vec<Span>,
@@ -250,6 +251,19 @@ struct Parser<'a> {
 }
 
 impl<'a> Parser<'a> {
+    /// The text between two offsets. In a file that is being typed, what should end an item may
+    /// stand before its start, or not be there: then there is no text, and never a panic.
+    fn slice(&self, start: usize, end: usize) -> &'a str {
+        self.src.get(start..end).unwrap_or("")
+    }
+
+    /// The text of an AnTT block without its braces. One that never closes has only the first.
+    fn inside(&self, block: &Token) -> Span {
+        let start = block.start + 1;
+        let closes = block.end > start && self.src.as_bytes().get(block.end - 1) == Some(&b'}');
+        Span::new(start, if closes { block.end - 1 } else { block.end.max(start) })
+    }
+
     fn peek_n(&self, n: usize) -> Option<&Token> {
         self.toks[self.i..].iter().filter(|t| !t.is_trivia()).nth(n)
     }
@@ -527,7 +541,7 @@ impl<'a> Parser<'a> {
                 self.bump();
                 let mut item = Item::new(ItemKind::Use, start);
                 self.skip_to_semicolon();
-                item.name = self.src[start..self.last_end()].to_string();
+                item.name = self.slice(start, self.last_end()).to_string();
                 item
             }
             "macro_rules" if self.is(1, "!") => {
@@ -611,7 +625,7 @@ impl<'a> Parser<'a> {
                 self.bump();
             }
         }
-        item.signature = normalize_space(&self.src[sig_start..self.last_end()]);
+        item.signature = normalize_space(self.slice(sig_start, self.last_end()));
         item.clauses = self.clauses();
         match self.kind_n(0) {
             Some(Kind::OpenBrace) => {
@@ -659,12 +673,12 @@ impl<'a> Parser<'a> {
                 match t.kind {
                     Kind::Antt => {
                         self.bump();
-                        let body_span = Span::new(t.start + 1, t.end.saturating_sub(1).max(t.start + 1));
+                        let body_span = self.inside(&t);
                         out.push(Clause {
                             keyword: keyword.clone(),
                             star,
                             name: name.clone(),
-                            body: self.src[body_span.start..body_span.end].to_string(),
+                            body: self.slice(body_span.start, body_span.end).to_string(),
                             span: Span::new(first.start, t.end),
                             body_span,
                         });
@@ -769,12 +783,12 @@ impl<'a> Parser<'a> {
                         {
                             if let (Some(n), Some(b)) = (toks.get(k + 1), toks.get(k + 3)) {
                                 if b.kind == Kind::Antt {
-                                    let body_span = Span::new(b.start + 1, b.end - 1);
+                                    let body_span = self.inside(b);
                                     item.clauses.push(Clause {
                                         keyword: "ghost".into(),
                                         star: false,
                                         name: Some(self.src[n.start..n.end].to_string()),
-                                        body: self.src[body_span.start..body_span.end].to_string(),
+                                        body: self.slice(body_span.start, body_span.end).to_string(),
                                         span: Span::new(toks[k].start, b.end),
                                         body_span,
                                     });
@@ -805,7 +819,7 @@ impl<'a> Parser<'a> {
         while let Some(t) = self.peek().copied() {
             match t.kind {
                 Kind::OpenBrace => {
-                    item.signature = normalize_space(&self.src[start..self.last_end()]);
+                    item.signature = normalize_space(self.slice(start, self.last_end()));
                     self.bump();
                     item.children = self.items(true, None);
                     return item;
@@ -836,11 +850,11 @@ impl<'a> Parser<'a> {
         while let Some(t) = self.peek().copied() {
             match t.kind {
                 Kind::OpenBrace => {
-                    let head = normalize_space(&self.src[head_start..self.last_end()]);
+                    let head = normalize_space(self.slice(head_start, self.last_end()));
                     let head = head.split(" where ").next().unwrap_or("").to_string();
                     item.name = format!("impl {head}");
                     item.name_span = Span::new(head_start, self.last_end());
-                    item.signature = normalize_space(&self.src[start..self.last_end()]);
+                    item.signature = normalize_space(self.slice(start, self.last_end()));
                     self.bump();
                     item.children = self.items(true, None);
                     return item;
@@ -864,9 +878,10 @@ impl<'a> Parser<'a> {
         let start = self.peek().map(|t| t.start).unwrap_or(0);
         let mut item = Item::new(ItemKind::Mod, start);
         self.name_after_keyword(&mut item);
-        if self.kind_n(0) == Some(Kind::OpenBrace) {
+        if let Some(open) = self.peek().copied().filter(|t| t.kind == Kind::OpenBrace) {
             self.bump();
             item.children = self.items(true, None);
+            item.body = Some(Span::new(open.start, self.last_end()));
         } else if self.is(0, ";") {
             self.bump();
         }
@@ -880,7 +895,8 @@ impl<'a> Parser<'a> {
         if self.kind_n(0) == Some(Kind::Antt) {
             let t = self.bump().unwrap();
             let mut item = Item::new(ItemKind::GhostUse, start);
-            item.name = normalize_space(&self.src[t.start + 1..t.end - 1]);
+            let inside = self.inside(&t);
+            item.name = normalize_space(self.slice(inside.start, inside.end));
             if self.is(0, ";") {
                 self.bump();
             }
@@ -898,12 +914,12 @@ impl<'a> Parser<'a> {
             match t.kind {
                 Kind::Antt => {
                     self.bump();
-                    let body_span = Span::new(t.start + 1, t.end - 1);
+                    let body_span = self.inside(&t);
                     item.clauses.push(Clause {
                         keyword: "ghost".into(),
                         star: false,
                         name: Some(item.name.clone()),
-                        body: self.src[body_span.start..body_span.end].to_string(),
+                        body: self.slice(body_span.start, body_span.end).to_string(),
                         span: Span::new(start, t.end),
                         body_span,
                     });
@@ -1104,6 +1120,27 @@ extern "C" {
         assert!(o.items[1].children.iter().all(|c| c.kind == ItemKind::Variant));
         assert!(o.items[2].children.is_empty());
         assert_eq!(o.items[0].clauses[0].name.as_deref(), Some("ok"));
+    }
+
+    /// Typing passes through every one of these. The first two ended rattle-ls 0.1.3: with the type
+    /// of `impl Account {` deleted, and with a clause that is open at the end of the file.
+    #[test]
+    fn half_typed_code_never_panics() {
+        for text in ["impl  {\n    pub fn f() {}\n}\n", "fn f() requires {«", "impl {", "impl<T> {", "ghost {é", "struct A { ghost x: {é", "trait T { ghost x: {≡", "fn", "pub", "mod", "trait {", "extern \"C\"", "#[", "#!["] {
+            parse(text);
+        }
+        let whole = format!("{SEARCH}\nmod a {{ mod b; }}\ntrait T<U> where U: Copy {{ ghost v: {{ ℕ }}; fn t(&self); }}\npub enum E {{ A(u8), B {{ x: u8 }} }}\n#[cfg(test)]\nunsafe extern \"C\" {{ fn c(); }}\n");
+        let cuts: Vec<usize> = whole.char_indices().map(|(i, _)| i).collect();
+        for &cut in &cuts {
+            parse(&whole[..cut]);
+            parse(&whole[cut..]);
+        }
+        // Each token deleted, and each deleted with the one after it.
+        let toks: Vec<Token> = lexer::lex(&whole);
+        for w in toks.windows(2) {
+            parse(&format!("{}{}", &whole[..w[0].start], &whole[w[0].end..]));
+            parse(&format!("{}{}", &whole[..w[0].start], &whole[w[1].end..]));
+        }
     }
 
     #[test]
