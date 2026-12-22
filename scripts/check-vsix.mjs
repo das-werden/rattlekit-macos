@@ -1,12 +1,14 @@
 #!/usr/bin/env node
 // Offline checks that a .vsix meets what the VS Code Marketplace and Open VSX require of its
 // manifest, without a token: name, publisher (the namespace), semver version, engines.vscode,
-// a license field and LICENSE file, a repository URL, a README, an icon, and the bundled server.
-// Usage: node scripts/check-vsix.mjs editors/vscode/*.vsix
+// a license field and LICENSE file, a repository URL, a README, an icon, and the bundled server,
+// which has to be a program for the package's platform that needs nothing but the system.
+// Usage: node scripts/check-vsix.mjs FILE.vsix
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { EXPECTED, inspect } from "./binaries.mjs";
 
 const vsix = process.argv[2];
 if (!vsix) throw new Error("usage: check-vsix.mjs FILE.vsix");
@@ -26,7 +28,6 @@ need(repo && /^https:\/\//.test(repo), "repository URL is required");
 need(files.some((f) => /^extension\/readme\.md$/i.test(f)), "README.md must be in the package");
 need(pkg.icon && files.includes(`extension/${pkg.icon}`), "icon must be in the package");
 need(pkg.displayName && pkg.displayName.includes("unofficial"), "the display name must say it is unofficial");
-need(files.includes("extension/server/rattle-ls"), "the server binary must be bundled");
 need(files.includes("extension/NOTICE"), "NOTICE must be in the package");
 need(!/anthropic/i.test(pkg.publisher), "publisher must not suggest Anthropic");
 
@@ -36,25 +37,25 @@ need(pkg.version === source.version, `version ${pkg.version} differs from editor
 need(pkg.name === source.name && pkg.publisher === source.publisher, "name or publisher differs from editors/vscode/package.json");
 const manifest = execFileSync("unzip", ["-p", vsix, "extension.vsixmanifest"], { encoding: "utf8" });
 const target = (manifest.match(/TargetPlatform="([^"]+)"/) || [])[1];
-need(target === "linux-x64", `target platform is ${target || "none"}, not linux-x64`);
+need(target in EXPECTED, `target platform is ${target || "none"}; expected one of ${Object.keys(EXPECTED).join(", ")}`);
 
-// rattle-ls must be a static x86-64 ELF: it runs on any x86-64 Linux, with no loader.
-const elf = execFileSync("unzip", ["-p", vsix, "extension/server/rattle-ls"], { maxBuffer: 64 << 20 });
-const isElf = elf.length > 64 && elf.readUInt32BE(0) === 0x7f454c46;
-need(isElf && elf[4] === 2 && elf[5] === 1, "server/rattle-ls is not a 64-bit little-endian ELF");
-if (isElf) {
-  need(elf.readUInt16LE(18) === 0x3e, "server/rattle-ls is not for x86-64");
-  const phoff = Number(elf.readBigUInt64LE(32));
-  const phentsize = elf.readUInt16LE(54);
-  const phnum = elf.readUInt16LE(56);
-  let interp = false;
-  for (let i = 0; i < phnum; i++) {
-    if (elf.readUInt32LE(phoff + i * phentsize) === 3) interp = true; // PT_INTERP
+// The server: a program for this platform, with the mode that lets it run once VS Code unpacks it.
+const server = target?.startsWith("win32-") ? "extension/server/rattle-ls.exe" : "extension/server/rattle-ls";
+need(files.filter((f) => f.startsWith("extension/server/")).join() === server, `the package must have ${server}, and no other server`);
+let about = "";
+if (files.includes(server) && target in EXPECTED) {
+  const program = inspect(execFileSync("unzip", ["-p", vsix, server], { maxBuffer: 64 << 20 }));
+  const [format, arch] = EXPECTED[target];
+  need(program.format === format && program.arch === arch, `${server} is ${program.format} for ${program.arch}, not ${format} for ${arch}`);
+  for (const p of program.problems) problems.push(`${server}: ${p}`);
+  about = [program.format, program.arch, program.minimum && `macOS ${program.minimum}+`, program.libraries.length ? program.libraries.map((l) => path.basename(l)).join(" ") : "static"].filter(Boolean).join(", ");
+  if (format !== "pe") {
+    const mode = execFileSync("unzip", ["-Z", "-s", vsix, server], { encoding: "utf8" }).split("\n").find((l) => l.endsWith(server)) ?? "";
+    need(/^-rwx/.test(mode), `${server} has no mode to run`);
   }
-  need(!interp, "server/rattle-ls is dynamically linked (it has a PT_INTERP loader)");
 }
 
-console.log(`${pkg.publisher}.${pkg.name}@${pkg.version}: ${files.length} files`);
+console.log(`${pkg.publisher}.${pkg.name}@${pkg.version} for ${target}: ${files.length} files; server: ${about}`);
 if (problems.length) {
   for (const p of problems) console.log("  FAIL", p);
   process.exit(1);

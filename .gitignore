@@ -7,3 +7,4 @@ node_modules/
 /tree-sitter-rattle/*.so
 /editors/zed/target/
 /editors/vscode/syntaxes/
+/dist

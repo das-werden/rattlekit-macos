@@ -1,17 +1,18 @@
 #!/usr/bin/env bash
 # Dry tests of scripts/publish.sh with stand-ins for np, vsce and ovsx: no vault, no network, no
 # real token. Each case copies the script into a scratch tree whose node_modules/.bin holds stubs
-# that only report whether their token was set. Usage: tests/publish/dry-run.sh FILE.vsix
+# that only report whether their token was set. Usage: tests/publish/dry-run.sh FILE.vsix [SECOND.vsix]
 set -uo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
-vsix=$(realpath -e "${1:?usage: dry-run.sh FILE.vsix}")
+vsix=$(realpath -e "${1:?usage: dry-run.sh FILE.vsix [SECOND.vsix]}")
+second=$(realpath -e "${2:-$1}")
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 fail=0
 
 setup() {
   rm -rf "$work/t" && mkdir -p "$work/t/scripts" "$work/t/editors/vscode/node_modules/.bin"
-  cp "$root/scripts/publish.sh" "$root/scripts/check-vsix.mjs" "$work/t/scripts/"
+  cp "$root/scripts/publish.sh" "$root/scripts/check-vsix.mjs" "$root/scripts/binaries.mjs" "$work/t/scripts/"
   cp "$root/editors/vscode/package.json" "$work/t/editors/vscode/"
   for tool in vsce ovsx; do
     var=$([ $tool = vsce ] && echo VSCE_PAT || echo OVSX_PAT)
@@ -86,6 +87,9 @@ Open VSX token (rattlekit)=dummy-secret-2'
 check "both stores, tokens set, stdin closed" 0 "ovsx: no registry override" STUB_ITEMS="$items" OVSX_REGISTRY_URL=http://evil -- 
 check "vsce gets --skip-duplicate and the exact file" 0 "vsce: args publish --packagePath $vsix --skip-duplicate" STUB_ITEMS="$items" -- --only vsce
 check "ovsx gets --skip-duplicate" 0 "ovsx: args publish $vsix --skip-duplicate" STUB_ITEMS="$items" -- --only ovsx
+check "every package goes to both stores" 0 "ovsx: args publish $second --skip-duplicate" STUB_ITEMS="$items" -- --vsix "$second"
+[ "$(grep -c '^==> publishing' <<<"$out")" = 4 ] || { echo "FAIL two packages and two stores should make four publishes"; fail=1; }
+check "a package that is no .vsix stops before any publish" 1 "." STUB_ITEMS="$items" -- --vsix "$root/LICENSE"
 check "signed out" 1 "signed out. Run: .*np signin" STUB_STATE=signedout STUB_ITEMS="$items" --
 check "session expired" 1 "session has expired" STUB_STATE=expired STUB_ITEMS="$items" --
 check "locked" 1 "vault is locked. Run: .*np unlock" STUB_STATE=locked STUB_ITEMS="$items" --
