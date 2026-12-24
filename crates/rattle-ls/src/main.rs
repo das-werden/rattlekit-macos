@@ -1,3 +1,4 @@
+// Modified by das-werden for native macOS support in rattlekit-macos.
 //! rattle-ls: a language server for Rattle.
 //!
 //! - On save, it runs the crate's proof check (`bazel run //pkg:name.dev` by default) and shows each
@@ -13,6 +14,8 @@ mod complete;
 mod config;
 mod cursor;
 mod index;
+mod macos;
+mod macos_diagnostics;
 mod process;
 mod proofs;
 mod scratch;

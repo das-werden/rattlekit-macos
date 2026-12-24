@@ -1,3 +1,4 @@
+// Modified by das-werden for native macOS support in rattlekit-macos.
 //! Runs the rattle-lint binary on fixtures and checks its JSON, SARIF and human output.
 
 use std::path::{Path, PathBuf};
@@ -110,6 +111,18 @@ fn goals_from_a_saved_log() {
     assert_eq!(g["function"], "search");
 }
 
+// The CLI's --proofs mode uses Bazel. Only the editor uses the standalone macOS driver.
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+#[test]
+fn unsupported_bazel_checks_never_claim_a_pass() {
+    for mode in ["dev", "build"] {
+        let (code, _, err) = lint(&["--proofs", mode, "--fail-on", "never", "tests/fixtures/sorted_search"]);
+        assert_eq!(code, 2, "{err}");
+        assert!(err.contains("Bazel proof checks run only on x86-64 Linux"), "{err}");
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
 fn goals_from_a_live_proof_check() {
     let home = std::env::var("HOME").unwrap_or_default();
@@ -156,12 +169,12 @@ fn goals_from_a_live_proof_check() {
 }
 
 /// A module with a stand-in for Bazel, which names two crates and answers each check with a file.
-#[cfg(unix)]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 struct StandIn {
     dir: PathBuf,
 }
 
-#[cfg(unix)]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 impl StandIn {
     fn new(tag: &str) -> StandIn {
         use std::os::unix::fs::PermissionsExt;
@@ -203,7 +216,7 @@ impl StandIn {
     }
 }
 
-#[cfg(unix)]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 impl Drop for StandIn {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.dir);
@@ -211,7 +224,7 @@ impl Drop for StandIn {
 }
 
 /// Up to 0.1.3 this printed "0 error(s)" and exited with 0, which CI reads as a pass.
-#[cfg(unix)]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
 fn a_check_with_no_answer_is_no_pass() {
     let s = StandIn::new("noanswer");
@@ -243,7 +256,7 @@ fn a_check_with_no_answer_is_no_pass() {
     assert!(out.contains("unproved-goal"), "{out}");
 }
 
-#[cfg(unix)]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
 fn nothing_to_check_is_no_pass() {
     let s = StandIn::new("nothing");
@@ -252,10 +265,14 @@ fn nothing_to_check_is_no_pass() {
     std::fs::remove_file(s.dir.join("BUILD.bazel")).unwrap();
     let (code, _, err) = s.lint(&[]);
     assert!(code == 2 && err.contains("no crate"), "{err}");
-    // A saved log of a run that failed with no word from the compiler.
-    let log = s.dir.join("proof.log");
+}
+
+#[test]
+fn saved_log_with_no_answer_is_no_pass() {
+    let temp = rattlekit_core::scratch::Scratch::new("rattle-lint-saved-log").unwrap();
+    let log = temp.path().join("proof.log");
     std::fs::write(&log, "ERROR: Skipping '//...': error loading package\nERROR: Build did NOT complete successfully\n").unwrap();
-    let path = s.dir.to_str().unwrap();
+    let path = temp.path().to_str().unwrap();
     assert_eq!(lint(&["--from-log", log.to_str().unwrap(), path]).0, 2);
     std::fs::write(&log, "INFO: Build completed successfully, 3 total actions\n").unwrap();
     assert_eq!(lint(&["--from-log", log.to_str().unwrap(), path]).0, 0);

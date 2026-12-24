@@ -1,0 +1,22 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget, Some
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌-◌, ◌<◌, ◌≤◌
+from native.List use get_elem? as at
+from std.Path use ◌≡◌
+from Rattle.search.crate.given use lower_bound-given
+
+abbrev pub lower_bound {𝓁} : (g : _) → lower_bound-given {𝓁, _} g
+lower_bound g = record {
+    -- The four components are numbered .0 through .3 in the proof.
+    loop-lo = λ s.
+        (s.lo ≤ s.hi) × (s.hi ≤ g.N)
+        -- Every existing element strictly before lo is too small.
+        × ((i x : ℕ) → i < s.lo → at s.xs.now i ≡ Some x → x < s.key)
+        -- Every element from hi onward is at least the key.
+        × ((i x : ℕ) → s.hi ≤ i → i < g.N → at s.xs.now i ≡ Some x → s.key ≤ x);
+    -- This natural number must strictly decrease on every back edge.
+    loop-lo-measure = λ s. s.hi - s.lo;
+}

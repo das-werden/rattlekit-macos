@@ -1,0 +1,9 @@
+{
+  "name": "rattle-native-host-check",
+  "publisher": "das-werden",
+  "version": "0.0.1",
+  "license": "Apache-2.0",
+  "private": true,
+  "description": "Tests the installed Apple Silicon VSIX in an isolated profile.",
+  "engines": { "vscode": "^1.82.0" }
+}

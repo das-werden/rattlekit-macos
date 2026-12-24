@@ -1,3 +1,4 @@
+// Modified by das-werden for native macOS support in rattlekit-macos.
 // Real VS Code with the packaged extension, in a clean profile, driven by Playwright.
 import { _electron as electron } from "playwright-core";
 import { execFileSync } from "node:child_process";
@@ -70,7 +71,7 @@ export async function open({ folder, file, settings = {}, env = {}, size = [1600
   const dirs = ["--user-data-dir", userData, "--extensions-dir", extensions];
   execFileSync(code, [...dirs, "--install-extension", vsix], { stdio: "pipe" });
   const listed = execFileSync(code, [...dirs, "--list-extensions", "--show-versions"], { encoding: "utf8" });
-  if (!listed.includes(`ohernandezdev.rattle-language-support@${version}`)) throw new Error(`not installed: ${listed}`);
+  if (!listed.includes(`das-werden.rattle-language-support@${version}`)) throw new Error(`not installed: ${listed}`);
   const x11 = { ...process.env, ...env, VSCODE_SKIP_PRELAUNCH: "1" };
   delete x11.WAYLAND_DISPLAY;
   const app = await electron.launch({

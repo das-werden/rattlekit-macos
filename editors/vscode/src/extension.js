@@ -1,9 +1,11 @@
+// Modified by das-werden for native macOS support in rattlekit-macos.
 // Rattle Language Support (unofficial): starts rattle-ls for .rt files and, when it is found,
 // `antt lsp` for .antt files.
 
 const vscode = require("vscode");
 const { LanguageClient, TransportKind, State, RevealOutputChannelOn, ErrorAction, CloseAction } = require("vscode-languageclient/node");
 const { GoalsPanel } = require("./goals");
+const { activateSpecGuard } = require("./specguard");
 const { onPath, bundledServer } = require("./find");
 
 /** @type {LanguageClient | undefined} */
@@ -22,6 +24,8 @@ let toldOfServer = false;
 function settings() {
   const c = vscode.workspace.getConfiguration("rattle");
   return {
+    macosRoot: c.get("macosRoot") || null,
+    macosPython: c.get("macosPython") || "/opt/homebrew/bin/python3",
     bazel: c.get("bazel") || "bazel",
     proofMode: c.get("proofMode") || "dev",
     proofOnSave: c.get("proofOnSave", true),
@@ -68,12 +72,13 @@ function showStatus(params) {
     failed: params.goals ? `${params.goals} goal${params.goals === 1 ? "" : "s"} open` : `${params.errors} error${params.errors === 1 ? "" : "s"}`,
     error: "check failed",
     partly: "not all proved yet",
-    changed: "changed since its proof",
+    changed: "save to prove",
     built: "built, not proved",
     unavailable: "can't prove here",
     idle: "",
   };
-  status.text = `${icons[params.state] || ""} Rattle ${short[params.state] ?? params.state}`.trimEnd();
+  const label = settings().macosRoot && params.label ? params.label : "Rattle";
+  status.text = `${icons[params.state] || ""} ${label} ${short[params.state] ?? params.state}`.trimEnd();
   status.tooltip = params.message;
   status.backgroundColor = params.state === "failed" ? new vscode.ThemeColor("statusBarItem.errorBackground") : undefined;
   status.show();
@@ -165,6 +170,14 @@ async function startRattle(context) {
   ));
   client.onNotification("rattle/status", showStatus);
   client.onNotification("rattle/goals", (crate) => goals.take(crate));
+  client.onNotification("rattle/nativeResult", (crate) => {
+    goals.take(crate);
+    if (crate.state === "gone") {
+      const last = goals.crates.values().next().value;
+      if (!last) status.hide();
+      else showStatus({ ...last, message: last.name + " · " + last.state });
+    }
+  });
   client.onDidChangeState((e) => {
     if (e.newState === State.Stopped) goals.status("idle");
   });
@@ -176,6 +189,9 @@ async function startRattle(context) {
 }
 
 async function startAntt() {
+  // These proofs import modules produced during 'theorem'. Standalone antt lsp
+  // would see a different project and report missing modules on valid proofs.
+  if (settings().macosRoot) return;
   const command = anttPath();
   if (!command) {
     output.appendLine("antt was not found; .antt files get highlighting and \\name input only. Set rattle.antt.path to use `antt lsp`.");
@@ -265,13 +281,22 @@ async function putSign(editor, line, character, typed, text) {
 }
 
 async function activate(context) {
+  activateSpecGuard(vscode, context);
   output = vscode.window.createOutputChannel("Rattle");
   status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 50);
   status.command = "rattle.showOutput";
   goals = new GoalsPanel(vscode);
   // For the panel's words and the menus; rattle-ls decides for itself, by the same rule.
   const platform = process.env.RATTLE_LS_PLATFORM ?? `${process.platform}-${process.arch}`;
-  vscode.commands.executeCommand("setContext", "rattle.cannotProve", !/^linux-(x64|x86_64)$/.test(platform));
+  function setPlatform() {
+    const native = !!settings().macosRoot;
+    vscode.commands.executeCommand("setContext", "rattle.native", native);
+    vscode.commands.executeCommand("setContext", "rattle.cannotProve", !native && !/^linux-(x64|x86_64)$/.test(platform));
+  }
+  setPlatform();
+  context.subscriptions.push(vscode.workspace.onDidChangeConfiguration(e => {
+    if (e.affectsConfiguration("rattle.macosRoot")) setPlatform();
+  }));
   context.subscriptions.push(
     output,
     status,

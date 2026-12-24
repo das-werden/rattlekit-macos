@@ -1,3 +1,4 @@
+// Modified by das-werden for native macOS support in rattlekit-macos.
 //! Runs the checks: a crate's proofs when it is saved, and its types as it is typed. What the proofs
 //! allow to be said of each function is in [`crate::proofs`].
 
@@ -136,6 +137,9 @@ impl Backend {
     /// Starts a proof run if one can run here, and says why if not. `asked` is false on a save, which
     /// says nothing of a file that is in no package.
     pub async fn prove(&self, path: &Path, ask: Ask, asked: bool) -> bool {
+        if self.config().macos_root.is_some() {
+            return self.native_check(path, crate::macos::Trigger::Prove).await;
+        }
         let package = Package::of(path);
         let bazel = self.config().bazel;
         let trouble = if package.is_none() && !asked {
@@ -630,6 +634,7 @@ impl Backend {
     /// stops the check of the one before, so that there is one compiler at a time for a crate.
     pub fn schedule_check(&self, path: &Path) {
         let config = self.config();
+        if config.macos_root.is_some() { return; }
         if !config.check_on_change || !is_source(path) || no_proofs_here().is_some() {
             return;
         }

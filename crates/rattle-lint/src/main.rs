@@ -1,3 +1,4 @@
+// Modified by das-werden for native macOS support in rattlekit-macos.
 //! rattle-lint: lints Rattle crates.
 //!
 //! Static rules read the `.rt` files, BUILD files and scripts under the given paths. With
@@ -270,7 +271,8 @@ fn main() -> ExitCode {
         if report.messages.is_empty() && (!report.other_errors.is_empty() || text.contains("Build did NOT complete successfully")) {
             unanswered.push(format!("{} is of a run that failed, for a reason that rattle-lint doesn't know:\n{}", log.display(), last_lines(&text)));
         }
-        findings.extend(proof_findings(&report, &module_root));
+        // Resolve symlinks just as for --root (e.g. /var → /private/var on macOS).
+        findings.extend(proof_findings(&report, &project::canonical(&module_root)));
     } else if opts.proofs != "none" {
         if let Some(why) = project::no_proofs_here(std::env::consts::OS, std::env::consts::ARCH) {
             eprintln!("rattle-lint: --proofs {}: {why} The static rules need no `--proofs`.", opts.proofs);

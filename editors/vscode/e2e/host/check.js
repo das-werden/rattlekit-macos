@@ -1,3 +1,4 @@
+// Modified by das-werden for native macOS support in rattlekit-macos.
 // Runs inside VS Code, beside the installed extension, and asks the editor for what a user sees.
 // It drives no window, so it runs on Linux, macOS and Windows alike. See ../host.mjs.
 const assert = require("node:assert/strict");
@@ -31,7 +32,7 @@ exports.run = async () => {
   const uri = vscode.Uri.joinPath(folder, "src", "main.rt");
   const editor = await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(uri));
   const doc = editor.document;
-  const ext = vscode.extensions.getExtension("ohernandezdev.rattle-language-support");
+  const ext = vscode.extensions.getExtension("das-werden.rattle-language-support");
   const lineOf = (text) => {
     const i = doc.getText().split(/\r?\n/).findIndex((l) => l.includes(text));
     assert.ok(i >= 0, text);

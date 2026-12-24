@@ -1,3 +1,4 @@
+// Modified by das-werden for native macOS support in rattlekit-macos.
 // The Goals panel: the open goals of each crate, function by function, from rattle-ls's
 // `rattle/goals`. This file has no import of `vscode`'s UI state, so that tests can build the tree.
 
@@ -48,6 +49,12 @@ function rows(crates) {
 
 /** @param {Crate} crate */
 function summary(crate) {
+  if (crate.mode === "native") {
+    if (crate.state === "proving") return "checking proof…";
+    if (crate.state === "changed") return "save to prove";
+    if (crate.state === "proved") return `proved on macOS (${crate.seconds.toFixed(1)} s)`;
+    return plural(crate.issues.length, "diagnostic");
+  }
   const open = crate.functions.reduce((n, f) => n + f.goals.length, 0);
   const how = `${crate.mode}, ${crate.seconds.toFixed(1)} s`;
   if (open) return `${plural(open, "goal")} open (${how})`;
@@ -61,6 +68,17 @@ function summary(crate) {
 
 /** @param {Crate} crate */
 function functionRows(crate) {
+  if (crate.mode === "native") {
+    if (!crate.issues.length) return [{
+      kind: crate.state === "proved" ? "proved" : "unchecked",
+      label: crate.name, description: summary(crate), children: [], location: crate.location,
+    }];
+    return crate.issues.map(({file, location, message}) => ({
+      kind: "open", label: message.split("\n")[0], tooltip: message,
+      description: `${file} · ${location.range.start.line + 1}`,
+      children: [], location,
+    }));
+  }
   const open = crate.functions.filter((f) => f.status === "open");
   const proved = crate.functions.filter((f) => f.status === "proved");
   const changed = crate.functions.filter((f) => f.status === "changed");

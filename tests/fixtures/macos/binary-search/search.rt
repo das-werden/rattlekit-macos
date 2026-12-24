@@ -1,0 +1,68 @@
+// SPDX-License-Identifier: Apache-2.0
+
+// In contracts, at xs.now i ≡ Some x means the element at index i is x.
+ghost { from native.List use get_elem? as at };
+
+// Split the sorted array into values below key and values at least key.
+// The split may be at 0 or N. N is also the answer for an empty array.
+#[total]
+pub fn lower_bound<const N: usize>(xs: &[u8; N], key: u8) -> usize
+    requires sorted {
+        (i j x y : ℕ) → i ≤ j → at xs.now i ≡ Some x → at xs.now j ≡ Some y → x ≤ y
+    }
+    ensures bound { result ≤ N }
+    ensures left { (i x : ℕ) → i < result → at xs.now i ≡ Some x → x < key }
+    ensures right { (i x : ℕ) → result ≤ i → i < N → at xs.now i ≡ Some x → key ≤ x }
+{
+    let mut lo = 0usize;
+    let mut hi = N;
+
+    // Only positions in [lo, hi) remain unclassified. See Invariants.antt.
+    while lo < hi {
+        // Subtract first so the midpoint fits even when lo + hi would overflow.
+        let width = hi - lo;
+        let mid = lo + width / 2;
+        prove! { (lo ≤ mid) × (mid < hi) };
+
+        if xs[mid] < key {
+            lo = mid + 1;
+        } else {
+            // Equality goes left. The first match may precede this one.
+            hi = mid;
+        }
+
+        // A proof obligation. This statement emits no runtime check.
+        prove! { hi - lo ≤ width / 2 };
+    }
+    lo
+}
+
+// Return the first matching index, or N if the key is absent.
+// The hit and first clauses together rule out a false miss.
+#[total]
+pub fn binary_search<const N: usize>(xs: &[u8; N], key: u8) -> usize
+    requires sorted {
+        (i j x y : ℕ) → i ≤ j → at xs.now i ≡ Some x → at xs.now j ≡ Some y → x ≤ y
+    }
+    ensures bound { result ≤ N }
+    ensures hit { result < N → at xs.now result ≡ Some key }
+    ensures first { (i : ℕ) → i < N → at xs.now i ≡ Some key → result ≤ i }
+{
+    let pos = lower_bound(xs, key);
+    // The insertion position may be just past the array.
+    if pos < N {
+        if xs[pos] == key {
+            return pos;
+        }
+    }
+    N
+}
+
+// The two copies of 5 are at indices 2 and 3. Return the earlier one.
+#[total]
+fn main() -> u8
+    ensures { result ≡ 2 }
+{
+    let a = [1u8, 3, 5, 5, 8, 13];
+    binary_search(&a, 5) as u8
+}

@@ -1,3 +1,4 @@
+// Modified by das-werden for native macOS support in rattlekit-macos.
 // End-to-end check of the packaged extension in real VS Code, in a clean profile:
 //
 // 1. Installs the .vsix into a fresh user-data and extensions folder.
@@ -88,7 +89,7 @@ const code = path.join(vscodeDir, "bin/code");
 log("installing", vsix);
 execFileSync(code, ["--user-data-dir", userData, "--extensions-dir", extensions, "--install-extension", vsix], { stdio: "inherit" });
 const listed = execFileSync(code, ["--user-data-dir", userData, "--extensions-dir", extensions, "--list-extensions"], { encoding: "utf8" });
-if (!listed.includes("ohernandezdev.rattle-language-support")) throw new Error(`not installed: ${listed}`);
+if (!listed.includes("das-werden.rattle-language-support")) throw new Error(`not installed: ${listed}`);
 
 // The demo crate, with a bug.
 const name = "binary_search";

@@ -1,3 +1,4 @@
+// Modified by das-werden for native macOS support in rattlekit-macos.
 // The Goals panel's rows, the search for programs, and what package.json says of both.
 const test = require("node:test");
 const assert = require("node:assert");
@@ -38,6 +39,17 @@ test("rows: goals by function, then what is proved", () => {
   assert.deepEqual(g.children.map((c) => c.label), ["(self.cents + amount) < (2 ^ 32)", "Fails at self.cents = 4294967295, amount = 1"]);
   assert.deepEqual([facts.label, facts.description, facts.expanded], ["Known facts", "1", false]);
   assert.deepEqual([proved.label, proved.description, proved.expanded, proved.children[0].label], ["Proved in a trial", "1", false, "fee"]);
+});
+
+test("native results link to diagnostics and never show success on pending checks", () => {
+  const native = { ...crate, mode: "native", functions: [], issues: [{file: "Lib.antt", location: at(90), message: "failed proof\ncontext"}] };
+  const [problem] = rows([native]);
+  assert.equal(problem.label, "failed proof");
+  assert.equal(problem.description, "Lib.antt · 91");
+  assert.deepEqual(problem.location, at(90));
+  assert.equal(summary({...native, state: "proving", issues: []}), "checking proof…");
+  assert.equal(summary({...native, state: "changed", issues: []}), "save to prove");
+  assert.equal(summary({...native, state: "proved", issues: []}), "proved on macOS (1.2 s)");
 });
 
 test("two crates get a row each", () => {

@@ -1,0 +1,94 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+use Rattle.search.crate.needs as needs
+from std.Path use refl
+from std.Logic use inl, inr
+from Prim.Native.Nat use ◌≤◌
+
+-- k carries the facts available at each goal. omega handles integer arithmetic.
+pub lower_bound {𝓁} : (g : _) → needs.lower_bound-needs {𝓁} g
+lower_bound g = record {
+    loop-lo-settled = λ _ _ _. refl;
+    -- Both classified regions start empty. The last two premises are impossible.
+    loop-lo-init = λ k.
+        (omega, omega, (λ i x before found. absurd (omega only before)),
+                       (λ i x after valid found. absurd (omega only (after, valid))));
+
+    -- Arithmetic and indexing safety, including the first prove! in search.rt.
+    overflow_sub-width = λ k. omega;
+    overflow_add-mid = λ k. omega;
+    prove = λ k. (omega, omega);
+    in_bounds-xs = λ k. omega;
+    overflow_add-lo = λ k. omega;
+
+    -- The second prove! bounds each branch by half the old width.
+    prove-2 = λ k. elim k.if-xs-key.branch [ inl way ↦ omega | inr way ↦ omega ];
+
+    -- Rebuild the four facts of the invariant in order.
+    loop-lo-preserved = λ k.
+        elim k.if-xs-key.branch [
+          -- xs[mid] < key. Sortedness gives xs[i] ≤ xs[mid] for every i ≤ mid.
+          -- The right part stays unchanged, so reuse the fourth fact.
+          | inl way ↦ (omega, omega,
+              (λ i x before found.
+                  let sorted = k.requires.sorted i k.mid.result x k.element-xs.value
+                              omega found k.element-xs.is in omega),
+              (λ i x after valid found. k.loop-lo.invariant.3 i x omega valid found))
+          -- key ≤ xs[mid]. Keep the old left part and extend the right part.
+          | inr way ↦ (omega, omega,
+              (λ i x before found. k.loop-lo.invariant.2 i x omega found),
+              (λ i x after valid found.
+                  let sorted = k.requires.sorted k.mid.result i k.element-xs.value x
+                              omega k.element-xs.is found in omega))
+        ];
+
+    -- The old width was positive, so at most half is strictly smaller.
+    loop-lo-smaller = λ k. omega;
+    -- On exit the guard gives hi ≤ lo. The invariant gives lo ≤ hi.
+    returns-clause-bound = λ k. omega;
+    returns-clause-left = λ k. k.loop-lo.invariant.2;
+    returns-clause-right = λ k i x after valid found. k.loop-lo.invariant.3 i x omega valid found;
+}
+
+-- Use only the lower_bound contract to justify the exact search.
+pub binary_search {𝓁} : (g : _) → needs.binary_search-needs {𝓁} g
+binary_search g = record {
+    lower_bound-pos-requires-clause-sorted = λ k. k.requires.sorted;
+    in_bounds-xs = λ k. k.if-pos.is;
+
+    -- On a hit, no earlier index can hold the key by the left clause.
+    returns-then-xs-key-clause-bound = λ k. k.lower_bound-pos.ensures.bound;
+    returns-then-xs-key-clause-hit = λ k valid. grind_qf;
+    returns-then-xs-key-clause-first = λ k i valid hit.
+        grind_qf (k.lower_bound-pos.ensures.left i k.args.key);
+
+    -- On a miss, suppose index i did hold the key. Then pos ≤ i.
+    -- If pos is in range, sortedness and the right clause force equality,
+    -- contradicting the failed comparison. Otherwise i is out of range.
+    returns-clause-bound = λ k. omega;
+    returns-clause-hit = λ k invalid. absurd (omega only invalid);
+    returns-clause-first = λ k i valid hit.
+        let at_or_after : k.lower_bound-pos.result ≤ i =
+            grind_qf (k.lower_bound-pos.ensures.left i k.args.key) in
+        elim k.if-pos.branch [
+          | inl way ↦
+              let above = k.lower_bound-pos.ensures.right k.lower_bound-pos.result
+                  way.element-xs.value omega way.if-pos.is way.element-xs.is in
+              let below = k.requires.sorted k.lower_bound-pos.result i
+                  way.element-xs.value k.args.key at_or_after way.element-xs.is hit in
+              grind_qf
+          | inr way ↦ omega
+        ];
+}
+
+-- The example has a match at index 2. The first clause puts the result
+-- at or before 2, and the hit clause rules out both earlier positions.
+pub main {𝓁} : needs.main-needs {𝓁}
+main = record {
+    binary_search-requires-clause-sorted = λ k i j x y le a b. grind_qf;
+    cast-result = λ k. omega;
+    returns = λ k. grind_qf (k.binary_search.ensures.first 2, k.binary_search.ensures.hit);
+}

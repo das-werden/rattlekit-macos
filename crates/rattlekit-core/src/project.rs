@@ -1,3 +1,4 @@
+// Modified by das-werden for native macOS support in rattlekit-macos.
 //! Where a `.rt` file sits: its Bazel module, its package and the crate's rule, and how to check it.
 
 use std::path::{Path, PathBuf};
@@ -331,7 +332,7 @@ pub fn no_proofs_here(os: &str, arch: &str) -> Option<String> {
     let ways = if os == "windows" { "WSL, Remote SSH or a dev container" } else { "Remote SSH or an x86-64 dev container" };
     let this = if os == "linux" { format!("{arch} {name}") } else { name.to_string() };
     Some(format!(
-        "Rattle proves code only on {PROOF_PLATFORM}, and this is {this}. To prove this crate, open it through {ways}."
+        "Bazel proof checks run only on {PROOF_PLATFORM}, and this is {this}. To prove this Bazel crate, open it through {ways}."
     ))
 }
 

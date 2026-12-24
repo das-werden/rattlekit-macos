@@ -1,3 +1,4 @@
+// Modified by das-werden for native macOS support in rattlekit-macos.
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -50,6 +51,7 @@ impl Notification for StatusNotification {
 
 #[derive(Default)]
 pub struct State {
+    pub native: crate::macos::NativeState,
     pub docs: HashMap<PathBuf, String>,
     config: Config,
     pub crates: HashMap<Key, CrateState>,
@@ -122,7 +124,7 @@ pub fn lsp_range(lines: &dyn Lines, path: &Path, r: &diagnostics::Range) -> Rang
     Range::new(conv(r.start_line, r.start_col), conv(r.end_line, r.end_col))
 }
 
-fn to_lsp(d: &FileDiagnostic, lines: &dyn Lines) -> Diagnostic {
+pub(crate) fn to_lsp(d: &FileDiagnostic, lines: &dyn Lines) -> Diagnostic {
     let related = d
         .related
         .iter()
@@ -332,7 +334,7 @@ impl Backend {
                 let mut seen = HashSet::new();
                 let crates = st.crates.values().flat_map(|cs| cs.diagnostics()).filter(|d| d.path == *file);
                 let all = crates.chain(st.lint.get(file).into_iter().flatten()).filter(|d| seen.insert((d.range, d.message.clone())));
-                all.map(|d| to_lsp(d, &lines)).collect()
+                all.map(|d| to_lsp(d, &lines)).chain(st.native.diagnostics(file)).collect()
             };
             files.iter().map(|f| (f.clone(), of(f))).collect()
         };
@@ -523,7 +525,7 @@ impl LanguageServer for Backend {
                     trigger_characters: Some(vec!["(".into(), ",".into()]),
                     ..Default::default()
                 }),
-                document_formatting_provider: Some(OneOf::Left(true)),
+                document_formatting_provider: Some(OneOf::Left(self.config().macos_root.is_none())),
                 hover_provider: Some(HoverProviderCapability::Simple(true)),
                 definition_provider: Some(OneOf::Left(true)),
                 document_symbol_provider: Some(OneOf::Left(true)),
@@ -558,12 +560,21 @@ impl LanguageServer for Backend {
         }
     }
 
-    async fn did_change_watched_files(&self, _: DidChangeWatchedFilesParams) {
+    async fn did_change_watched_files(&self, params: DidChangeWatchedFilesParams) {
+        if self.config().macos_root.is_some() {
+            for change in params.changes {
+                if let Some(path) = path_of(&change.uri) {
+                    self.native_disk_change(&path).await;
+                }
+            }
+            return;
+        }
         self.retell(None).await;
     }
 
     async fn shutdown(&self) -> Result<()> {
         let mut st = self.state.lock().unwrap();
+        st.native.stop();
         for ps in st.packages.values_mut() {
             ps.stop();
         }
@@ -576,6 +587,11 @@ impl LanguageServer for Backend {
     async fn did_change_configuration(&self, params: DidChangeConfigurationParams) {
         let value = params.settings.get("rattle").cloned().unwrap_or(params.settings);
         let (old, problems) = self.configure(&value);
+        let new = self.config();
+        if old.macos_root != new.macos_root || old.macos_python != new.macos_python
+            || (new.macos_root.is_some() && (old.proof_on_save != new.proof_on_save || old.check_on_change != new.check_on_change)) {
+            self.native_reload().await;
+        }
         for problem in problems {
             self.client.show_message(MessageType::WARNING, problem).await;
         }
@@ -609,6 +625,9 @@ impl LanguageServer for Backend {
     async fn did_open(&self, params: DidOpenTextDocumentParams) {
         let Some(path) = path_of(&params.text_document.uri) else { return };
         self.state.lock().unwrap().docs.insert(path.clone(), params.text_document.text);
+        if self.config().macos_root.is_some() {
+            self.native_check(&path, crate::macos::Trigger::Open).await;
+        }
         self.lint_file(&path).await;
         self.schedule_check(&path);
         self.retell(Some(&path)).await;
@@ -618,6 +637,9 @@ impl LanguageServer for Backend {
         let Some(path) = path_of(&params.text_document.uri) else { return };
         if let Some(change) = params.content_changes.into_iter().last() {
             self.state.lock().unwrap().docs.insert(path.clone(), change.text);
+        }
+        if self.config().macos_root.is_some() {
+            self.native_check(&path, crate::macos::Trigger::Edit).await;
         }
         self.lint_file(&path).await;
         self.schedule_check(&path);
@@ -641,6 +663,9 @@ impl LanguageServer for Backend {
             st.docs.remove(&path);
             st.lint.remove(&path);
             st.index.forget_editor_text(&path);
+        }
+        if self.config().macos_root.is_some() {
+            self.native_check(&path, crate::macos::Trigger::Close).await;
         }
         self.publish(HashSet::from([path.clone()])).await;
         self.retell(Some(&path)).await;
@@ -745,6 +770,9 @@ impl LanguageServer for Backend {
         }
         let uri = params.text_document.uri;
         let Some(path) = path_of(&uri).filter(|p| is_source(p)) else { return Ok(None) };
+        if self.config().macos_root.is_some() {
+            return Ok(Some(vec![self.native_lens(&path, &uri)]));
+        }
         let Some(package) = Package::of(&path) else { return Ok(None) };
         if no_proofs_here().is_some() {
             return Ok(None);

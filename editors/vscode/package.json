@@ -1,22 +1,23 @@
 {
   "name": "rattle-language-support",
-  "displayName": "Rattle Language Support (unofficial)",
-  "description": "Unofficial editor support for Anthropic's Rattle language: open proof goals in a panel and as squiggles, completions with contracts, hover, Unicode input and lint. Editing works on Linux and Windows; proofs need x86-64 Linux.",
+  "displayName": "Rattle for Apple Silicon (unofficial)",
+  "description": "Unofficial rattlekit fork modified by das-werden for Apple Silicon. Native proof diagnostics, live type checks and contract linting.",
   "version": "0.2.0",
-  "publisher": "ohernandezdev",
+  "publisher": "das-werden",
+  "capabilities": { "untrustedWorkspaces": { "supported": false } },
   "license": "Apache-2.0",
   "icon": "images/icon.png",
   "galleryBanner": {
     "color": "#0b0e13",
     "theme": "dark"
   },
-  "homepage": "https://github.com/ohernandezdev/rattlekit#readme",
+  "homepage": "https://github.com/das-werden/rattlekit-macos#readme",
   "repository": {
     "type": "git",
-    "url": "https://github.com/ohernandezdev/rattlekit.git"
+    "url": "https://github.com/das-werden/rattlekit-macos.git"
   },
   "bugs": {
-    "url": "https://github.com/ohernandezdev/rattlekit/issues"
+    "url": "https://github.com/das-werden/rattlekit-macos"
   },
   "engines": {
     "vscode": "^1.82.0"
@@ -129,21 +130,21 @@
       "editor/title": [
         {
           "command": "rattle.prove",
-          "when": "editorLangId == rattle",
+          "when": "editorLangId == rattle || (editorLangId == antt && rattle.native)",
           "group": "navigation"
         }
       ],
       "editor/context": [
         {
           "command": "rattle.proveFunction",
-          "when": "editorLangId == rattle && !rattle.cannotProve",
+          "when": "editorLangId == rattle && !rattle.cannotProve && !rattle.native",
           "group": "1_modification@9"
         }
       ],
       "view/title": [
         {
           "command": "rattle.prove",
-          "when": "view == rattle.goals && editorLangId == rattle",
+          "when": "view == rattle.goals && (editorLangId == rattle || (editorLangId == antt && rattle.native))",
           "group": "navigation"
         }
       ],
@@ -161,13 +162,31 @@
         },
         {
           "command": "rattle.proveFunction",
-          "when": "editorLangId == rattle"
+          "when": "editorLangId == rattle && !rattle.native"
         }
       ]
     },
     "configuration": {
       "title": "Rattle",
       "properties": {
+        "rattle.macosRoot": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Absolute path to the built native Rattle fork with `build/rattle` and `rattle/bootstrap/macos/prove_macos.py`. Enables standalone proofs and MIR checks in this workspace.",
+          "scope": "machine-overridable"
+        },
+        "rattle.macosPython": {
+          "type": "string",
+          "default": "/opt/homebrew/bin/python3",
+          "description": "Python interpreter for the standalone macOS proof driver.",
+          "scope": "machine-overridable"
+        },
+        "rattle.specGuard": {
+          "type": "string",
+          "default": "",
+          "description": "Absolute path to the optional SpecGuard executable for saved Rattle and AnTT files.",
+          "scope": "machine-overridable"
+        },
         "rattle.server.path": {
           "type": "string",
           "default": "",
@@ -196,12 +215,12 @@
         "rattle.proofOnSave": {
           "type": "boolean",
           "default": true,
-          "description": "Check the crate's proofs when a .rt file is saved."
+          "description": "Prove on save. In native mode, check the standalone crate on open and when saving a .rt or .antt file."
         },
         "rattle.checkOnChange": {
           "type": "boolean",
           "default": true,
-          "markdownDescription": "As you type, run `rattle build --unproved` on a copy of the crate for syntax and type errors (needs a built `rattle` and the library's `.rti` files)."
+          "markdownDescription": "Check syntax and types as you type. Native mode runs `rattle mir` on a private copy."
         },
         "rattle.compiler": {
           "type": "string",
@@ -233,7 +252,7 @@
         "rattle.codeLens": {
           "type": "boolean",
           "default": true,
-          "description": "Show above each function whether the last check proved it. A click proves that function again."
+          "description": "Show a clickable proof status. Native mode checks the whole standalone crate."
         },
         "rattle.antt.path": {
           "type": "string",
@@ -285,7 +304,7 @@
       },
       {
         "view": "rattle.goals",
-        "contents": "Rattle proves code only on x86-64 Linux. Open this folder there, through Remote SSH, WSL or a dev container, and its open goals show here. Everything else works in this window.",
+        "contents": "On Apple Silicon, set rattle.macosRoot to the built macOS Rattle checkout and reload the window for standalone proofs. Bazel proofs require x86-64 Linux.",
         "when": "rattle.cannotProve"
       }
     ],
@@ -621,7 +640,7 @@
   "scripts": {
     "sync": "node scripts/sync.js",
     "build": "node scripts/sync.js && esbuild src/extension.js --bundle --platform=node --format=cjs --external:vscode --outfile=out/extension.js --minify",
-    "test": "node scripts/sync.js && node --test test/",
+    "test": "node scripts/sync.js && node --test test/*.test.js",
     "vscode:prepublish": "npm run build",
     "package": "vsce package"
   },

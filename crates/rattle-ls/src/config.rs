@@ -1,3 +1,4 @@
+// Modified by das-werden for native macOS support in rattlekit-macos.
 //! The settings, from `initializationOptions` or the `rattle` section of the client's configuration.
 
 use serde::{Deserialize, Deserializer, Serialize};
@@ -20,6 +21,10 @@ pub enum Mode {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Config {
+    /// Opt in to the native macOS standalone driver, bypassing Bazel.
+    #[serde(deserialize_with = "path_or_none")]
+    pub macos_root: Option<String>,
+    pub macos_python: String,
     /// The Bazel (or Bazelisk) command.
     pub bazel: String,
     pub proof_mode: Mode,
@@ -45,6 +50,8 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Config {
+            macos_root: None,
+            macos_python: "/opt/homebrew/bin/python3".into(),
             bazel: "bazel".into(),
             proof_mode: Mode::Dev,
             proof_on_save: true,
