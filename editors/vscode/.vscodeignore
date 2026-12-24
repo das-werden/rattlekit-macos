@@ -5,7 +5,10 @@
 !LICENSE
 !NOTICE
 !THIRD_PARTY_LICENSES.txt
-!images/**
+# Modified by das-werden to ship only icons used by this macOS fork.
+!images/icon.png
+!images/file-icon.svg
+!images/goals.svg
 !syntaxes/**
 !snippets/**
 !language-configuration.json

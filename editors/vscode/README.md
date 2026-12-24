@@ -1,8 +1,15 @@
 # Rattle for Apple Silicon (unofficial)
 
-Modified by das-werden for Apple Silicon. This fork adapts [rattlekit](https://github.com/ohernandezdev/rattlekit) 0.2.0 for the [native macOS Rattle fork](https://github.com/xymoxy/rattle). This extension is independent of both projects and Anthropic.
+See type errors as you edit Rattle code and follow failed AnTT proofs from the Problems panel to the relevant source. This extension bundles the language server for Apple Silicon Macs.
 
-Set `rattle.macosRoot` to the absolute path of the built fork to enable native mode. Open a trusted folder containing one standalone `.rt` file and any companion proof files such as `Lib.antt` and `Invariants.antt`. The filename stem supplies the crate name.
+## Get started
+
+1. Build the [native macOS Rattle fork](https://github.com/xymoxy/rattle/tree/23e1d86d50aeb44bf79bbd6028bfda08609e6bea/rattle/bootstrap/macos) separately for compiler and proof checks. Disable other builds of the Rattle extension in this workspace to avoid duplicate commands.
+2. Open a trusted folder with **one** `.rt` file and its companion proof files. Try the [binary search example](https://github.com/das-werden/rattlekit-macos/tree/main/tests/fixtures/macos/binary-search) or [bump](https://github.com/das-werden/rattlekit-macos/tree/main/tests/fixtures/macos/bump).
+3. In workspace settings, set `rattle.macosRoot` to the absolute path of the compiler checkout containing `build/rattle`. Set `rattle.macosPython` if your Python 3 interpreter is elsewhere.
+4. Run **Developer: Reload Window** and open the `.rt` file. The first proof may take a little longer while the driver prepares its logic cache.
+
+## Check a proof
 
 The editor shows live rattlekit warnings and native syntax and type errors in `.rt` buffers. Optional SpecGuard checks saved `.rt` and `.antt` files. The full native proof runs on open, after saving, or with **Rattle: Prove this crate now**. Save all files in the project to get a current verdict. Open **Problems** or the Rattle **Goals** view to jump to any reported issue. Failed tactics also appear in the source when the compiler identifies a unique matching goal.
 
@@ -33,6 +40,7 @@ See the [build and install guide](https://github.com/das-werden/rattlekit-macos#
 
 ## Credits
 
+Modified by das-werden for Apple Silicon from [rattlekit](https://github.com/ohernandezdev/rattlekit) 0.2.0. This fork is independent of the upstream projects and Anthropic.
 
 Rattle and AnTT are by Anthropic PBC, under the Apache License 2.0. The AnTT grammar in this
 extension and the library's signatures in its server are from Rattle's repository; see NOTICE. The
